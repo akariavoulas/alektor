@@ -26,6 +26,7 @@ function env(extra = {}) {
     USERPROFILE: home,
     ALEKTOR_SERVER: `http://127.0.0.1:${server.address().port}`,
     ALEKTOR_MODE: 'push',
+    ALEKTOR_REPEAT: '1',
   }, extra);
 }
 
@@ -172,6 +173,20 @@ async function mcpSession(messages) {
   assert.ok(replies[2].result.content[0].text.includes('phone: sent'));
   assert.strictEqual(received[0].message, 'Build finished');
   console.log('✔ MCP server: initialize, tools/list, notify_user');
+
+  // 8b. approvals send 3 phone alerts (repeats in the background)
+  received = [];
+  const t0 = Date.now();
+  await run(['notify', '--event', 'approval', 'Need OK'], '', { ALEKTOR_REPEAT: '3', ALEKTOR_REPEAT_GAP: '1' });
+  assert.ok(Date.now() - t0 < 1800, 'agent is not held up by the repeats');
+  await new Promise((r) => setTimeout(r, 3500));
+  assert.strictEqual(received.length, 3, `got ${received.length}`);
+  assert.ok(received.every((m) => m.priority === 5 && m.message === 'Need OK'));
+  received = [];
+  await run(['notify', '--event', 'done'], '', { ALEKTOR_REPEAT: '3', ALEKTOR_REPEAT_GAP: '1' });
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.strictEqual(received.length, 1, 'finished tasks: one alert');
+  console.log('✔ approval → 3 phone alerts; finished → 1');
 
   // 9. uninstall removes only our entries
   await run(['uninstall']);
