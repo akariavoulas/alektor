@@ -18,7 +18,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const HOME_DIR = path.join(os.homedir(), '.alektor');
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 const SESSIONS_DIR = path.join(HOME_DIR, 'sessions');
@@ -59,6 +59,8 @@ const DEFAULTS = {
   language: 'en',
   minSeconds: 0, // "done" alerts only for tasks that ran at least this long (0 = always alert)
   desktopPopup: true, // also show a desktop notification when possible
+  approvalRepeat: 3, // phone alerts sent for each approval request (each one rings + vibrates)
+  repeatGapSeconds: 4, // seconds between the repeated phone alerts
 };
 
 function ensureDir(d) {
@@ -85,6 +87,8 @@ function loadConfig() {
   if (env.ALEKTOR_SERVER) cfg.ntfyServer = env.ALEKTOR_SERVER;
   if (env.ALEKTOR_LANG) cfg.language = env.ALEKTOR_LANG;
   if (env.ALEKTOR_MIN_SECONDS) cfg.minSeconds = Number(env.ALEKTOR_MIN_SECONDS);
+  if (env.ALEKTOR_REPEAT) cfg.approvalRepeat = Number(env.ALEKTOR_REPEAT);
+  if (env.ALEKTOR_REPEAT_GAP) cfg.repeatGapSeconds = Number(env.ALEKTOR_REPEAT_GAP);
   if (!TEXTS[cfg.language]) cfg.language = 'en';
   return cfg;
 }
@@ -284,6 +288,21 @@ async function notify(p = {}) {
   }
   if (mode === 'sound' || mode === 'both') result.sound = playSound(cfg);
   if (pushPromise) result.push = await pushPromise;
+  // Approvals: send extra phone alerts in the background (each rings + vibrates again),
+  // so the agent is never held up waiting for them.
+  const extra = event === 'approval' ? Math.max(0, Math.min(10, Math.round(cfg.approvalRepeat) - 1)) : 0;
+  if (pushPromise && extra > 0) {
+    const payload = Buffer.from(JSON.stringify({ title, message, event, extra })).toString('base64');
+    try {
+      const child = spawn(process.execPath, [fs.realpathSync(__filename), '_repeat', payload], {
+        stdio: 'ignore',
+        windowsHide: true,
+        detached: true,
+        env: process.env,
+      });
+      child.unref();
+    } catch (_) {}
+  }
   return result;
 }
 
@@ -714,6 +733,8 @@ Settings (alektor config <key> <value>):
   beeps        number of "tik" beeps        (default: 5)
   language     en | el                      (default: system language)
   minSeconds   alert "done" only if the task took at least N seconds (default: 0 = always)
+  approvalRepeat    phone alerts per approval request (default: 3)
+  repeatGapSeconds  seconds between them (default: 4)
   ntfyServer   ntfy server URL              (default: https://ntfy.sh)
   topic        your secret ntfy topic       (auto-generated)
 `;
@@ -836,6 +857,16 @@ async function main() {
       else if (kind === 'codex-hook') await hookCodexHook();
       else if (kind === 'gemini') await hookGemini();
       else await hookGeneric();
+      return;
+    }
+    case '_repeat': {
+      // internal: repeated phone alerts for approvals
+      const p = JSON.parse(Buffer.from(rest[0] || '', 'base64').toString('utf8') || '{}');
+      const cfg = loadConfig();
+      for (let i = 0; i < (p.extra || 0); i++) {
+        await new Promise((r) => setTimeout(r, Math.max(1, cfg.repeatGapSeconds) * 1000));
+        await sendPush(cfg, { title: p.title, message: p.message, event: p.event });
+      }
       return;
     }
     case 'mcp':
