@@ -18,7 +18,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const HOME_DIR = path.join(os.homedir(), '.alektor');
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 const SESSIONS_DIR = path.join(HOME_DIR, 'sessions');
@@ -59,8 +59,8 @@ const DEFAULTS = {
   language: 'en',
   minSeconds: 0, // "done" alerts only for tasks that ran at least this long (0 = always alert)
   desktopPopup: true, // also show a desktop notification when possible
-  approvalRepeat: 3, // phone alerts sent for each approval request (each one rings + vibrates)
-  repeatGapSeconds: 4, // seconds between the repeated phone alerts
+  approvalRepeat: 2, // phone alerts sent for each approval request (each one rings + vibrates)
+  repeatGapSeconds: 1, // seconds between the repeated phone alerts
 };
 
 function ensureDir(d) {
@@ -733,8 +733,8 @@ Settings (alektor config <key> <value>):
   beeps        number of "tik" beeps        (default: 5)
   language     en | el                      (default: system language)
   minSeconds   alert "done" only if the task took at least N seconds (default: 0 = always)
-  approvalRepeat    phone alerts per approval request (default: 3)
-  repeatGapSeconds  seconds between them (default: 4)
+  approvalRepeat    phone alerts per approval request (default: 2)
+  repeatGapSeconds  seconds between them (default: 1)
   ntfyServer   ntfy server URL              (default: https://ntfy.sh)
   topic        your secret ntfy topic       (auto-generated)
 `;
