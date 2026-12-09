@@ -1,0 +1,44 @@
+{
+  "name": "alektor",
+  "version": "1.0.0",
+  "description": "Wake the human: beeps on your computer + a vibrating phone alert when your AI agent (Claude Code, Codex, Cursor, any MCP agent) finishes or needs your approval.",
+  "bin": {
+    "alektor": "bin/alektor.js"
+  },
+  "main": "bin/alektor.js",
+  "files": [
+    "bin/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node test/test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "ai-agent",
+    "claude-code",
+    "codex",
+    "mcp",
+    "mcp-server",
+    "notification",
+    "ntfy",
+    "push-notification",
+    "vibration",
+    "beep",
+    "approval",
+    "human-in-the-loop"
+  ],
+  "author": "Andreas Kariavoulas",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/akariavoulas/alektor.git"
+  },
+  "homepage": "https://github.com/akariavoulas/alektor#readme",
+  "bugs": {
+    "url": "https://github.com/akariavoulas/alektor/issues"
+  }
+}
