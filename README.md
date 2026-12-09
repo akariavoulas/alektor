@@ -6,9 +6,9 @@
 
 - 🔔 **Computer:** a soft "tik-tik-tik" (5 beeps by default) plus a desktop popup. Works on **Windows, macOS and Linux**.
 - 📳 **Phone:** a push notification that **vibrates** (iPhone & Android) through the free, open-source [ntfy](https://ntfy.sh) app. Approval requests are sent as *urgent* alerts.
-- 🤖 **Automatic for Claude Code and OpenAI Codex.** It uses their built-in hooks, so it fires every time. You don't have to remember to ask, and it even fires when the agent is paused waiting for permission.
-- 🧩 **MCP server** with a `notify_user` tool for any other agent (Cursor, Claude Desktop, Windsurf, Cline, VS Code, …).
-- ⏱️ It tells you how long the task took, and stays quiet for quick replies (configurable).
+- 🤖 **Automatic for Claude Code, OpenAI Codex and Google Gemini CLI.** It uses their built-in hooks, so it fires **every single time** the agent asks for approval or finishes, whether it ran 1 second or 10 hours. You don't have to remember to ask.
+- 🧩 **Works with every AI company's agents:** an MCP server with a `notify_user` tool is added automatically to Cursor, Claude Desktop, Windsurf and Gemini CLI, and you can add it to any other MCP agent (Grok, Copilot, Cline, Continue, Zed, …). Agents without MCP can simply run `alektor notify`.
+- ⏱️ It tells you how long the task took.
 - 🪶 **Zero dependencies.** One file, Node.js 18+. MIT licensed, free forever.
 
 > Laptops have no vibration motor, so on the computer Alektor uses sound. Vibration happens on your phone.
@@ -26,16 +26,23 @@ alektor setup
 
 `setup` will:
 1. create your settings in `~/.alektor/` with a **secret random topic** for your phone,
-2. add hooks to **Claude Code** (`~/.claude/settings.json`) and **Codex** (`~/.codex/config.toml`). Your existing settings are kept, and a backup is saved next to each file,
-3. print the MCP config for other agents and the phone instructions.
+2. add hooks to the agents it finds: **Claude Code** (`~/.claude/settings.json`), **Codex** (`~/.codex/hooks.json` + `~/.codex/config.toml`) and **Gemini CLI** (`~/.gemini/settings.json`),
+3. register the `notify_user` MCP tool in **Cursor**, **Claude Desktop**, **Windsurf** and **Gemini CLI** if they are installed,
+4. print the phone instructions.
 
-Then restart Claude Code / Codex.
+Your existing settings are kept, and a backup is saved next to each file. Then restart your agents. **Codex only:** type `/hooks` once and trust the alektor hook (Codex asks you to approve new hooks).
 
 ### Phone (vibration)
 
 1. Install the free **ntfy** app ([App Store](https://apps.apple.com/app/ntfy/id1625396347) / [Google Play](https://play.google.com/store/apps/details?id=io.heckel.ntfy)).
 2. Tap **+** → *Subscribe to topic* → paste the topic shown by `alektor phone`.
 3. Run `alektor test`. Your computer beeps and your phone buzzes.
+
+**Volume:** the beeps play at the volume you set on your computer, and the phone alert at your phone's notification volume. Just use the normal volume buttons. Approvals are sent as *urgent* alerts, which use the strongest vibration pattern the phone allows.
+
+**Sound, vibration or both?** The phone decides this, not the computer:
+- **iPhone:** put the phone on silent (switch / Action button) for vibration only. Change sound and banners in *Settings → Notifications → ntfy*.
+- **Android:** in the ntfy app open your topic → *Notification settings* and choose sound and/or vibration for each priority (approvals are sent as *urgent*, finished tasks as *high*).
 
 Keep your topic secret: anyone who knows it can send you alerts. You can use your own ntfy server too (`alektor config ntfyServer https://your-server`).
 
@@ -46,8 +53,10 @@ Keep your topic secret: anyone who knows it can send you alerts. You can use you
 | Agent | Task finished | Needs approval / input |
 |---|---|---|
 | Claude Code | ✅ `Stop` hook (with duration) | ✅ `Notification` hook (permission prompts, waiting for input) |
-| OpenAI Codex | ✅ `notify` (with the agent's last message) | ✅ when Codex reports an approval event |
-| Any MCP agent | ✅ agent calls `notify_user` | ✅ agent calls `notify_user` with `event: "approval"` |
+| OpenAI Codex | ✅ `notify` (with the agent's last message) | ✅ `PermissionRequest` hook |
+| Google Gemini CLI | ✅ `AfterAgent` hook | ✅ `Notification` hook (tool permission) |
+| Cursor, Claude Desktop, Windsurf, Grok, Copilot, any MCP agent | ✅ agent calls `notify_user` | ✅ agent calls `notify_user` with `event: "approval"` |
+| Any other hook system (JSON on stdin) | `alektor hook generic` | `alektor hook generic` |
 | Scripts / CI | `alektor notify "Build done"` | `alektor notify --event approval "Need you"` |
 
 ### Other agents (MCP)
@@ -68,7 +77,7 @@ Paste the printed block into your agent's MCP settings (Cursor `~/.cursor/mcp.js
 alektor config                 # show settings
 alektor config mode sound      # both | sound | push | off
 alektor config beeps 4         # number of "tik" beeps
-alektor config minSeconds 60   # only alert "done" for tasks longer than 60s (0 = always)
+alektor config minSeconds 60   # optional: alert "done" only for tasks longer than 60s (default 0 = always)
 alektor config language el     # en | el (Greek)
 ```
 
@@ -77,7 +86,8 @@ Environment variables override settings: `ALEKTOR_MODE`, `ALEKTOR_BEEPS`, `ALEKT
 ## Commands
 
 ```
-alektor setup [claude|codex|all]   Install + hook into Claude Code / Codex
+alektor setup [claude|codex|gemini|mcp|all]   Install + hook into your agents
+alektor uninstall                  Remove all alektor hooks / MCP entries
 alektor test                       Send a test alert
 alektor notify [message] [--event done|approval|info] [--title T]
 alektor phone                      Show phone setup
@@ -88,7 +98,10 @@ alektor mcp-config                 Print MCP config for other agents
 
 ## Uninstall
 
-Remove the `alektor` entries from `~/.claude/settings.json` (hooks) and the `notify = [...] # alektor` line from `~/.codex/config.toml`, delete `~/.alektor/`, then run `npm uninstall -g alektor`.
+```bash
+alektor uninstall          # removes only alektor's entries, your own settings stay
+npm uninstall -g alektor
+```
 
 ## How it works
 
@@ -108,7 +121,7 @@ Issues and pull requests are welcome. Run the tests with `npm test`.
 
 ## 🇬🇷 Στα ελληνικά
 
-**Το Alektor ξυπνάει τον άνθρωπο.** Μόλις ο AI agent σου (Claude Code, Codex, Cursor ή όποιος άλλος) τελειώσει μια εργασία ή σταματήσει για να περιμένει την έγκρισή σου, ο υπολογιστής κάνει «τικ-τικ-τικ» και το κινητό σου δονείται. Έτσι μπορείς να κοιμηθείς ή να κάνεις άλλες δουλειές χωρίς να μένει ο agent κολλημένος για ώρες.
+**Το Alektor ξυπνάει τον άνθρωπο.** Κάθε φορά που ο AI agent σου (Claude Code, Codex, Gemini, Cursor, Grok ή όποιος άλλος) ζητάει έγκριση ή τελειώνει μια εργασία, όσο κι αν κράτησε, ο υπολογιστής κάνει «τικ-τικ-τικ» και βγάζει μήνυμα, και το κινητό σου χτυπάει και δονείται. Έτσι μπορείς να κοιμηθείς ή να κάνεις άλλες δουλειές χωρίς να μένει ο agent κολλημένος για ώρες.
 
 **Εγκατάσταση:**
 
@@ -117,7 +130,9 @@ npm install -g github:akariavoulas/alektor
 alektor setup
 ```
 
-**Κινητό:** κατέβασε τη δωρεάν εφαρμογή **ntfy**, πάτα **+** και γράψε το «topic» που δείχνει η εντολή `alektor phone`. Μετά τρέξε `alektor test`.
+**Κινητό:** κατέβασε τη δωρεάν εφαρμογή **ntfy**, πάτα **+** και γράψε το «topic» που δείχνει η εντολή `alektor phone`. Μετά τρέξε `alektor test`. Αν θέλεις μόνο δόνηση, βάλε το κινητό στο αθόρυβο (iPhone) ή διάλεξέ το στις ρυθμίσεις του ntfy (Android).
+
+**Ένταση:** ρυθμίζεται από την ένταση του υπολογιστή και του κινητού. Οι εγκρίσεις στέλνονται ως «επείγουσες», με τη δυνατότερη δόνηση που επιτρέπει το κινητό.
 
 **Ελληνικά μηνύματα:** `alektor config language el`
 
