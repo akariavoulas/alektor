@@ -38,7 +38,7 @@ Your existing settings are kept, and a backup is saved next to each file. Then r
 2. Tap **+** → *Subscribe to topic* → paste the topic shown by `alektor phone`.
 3. Run `alektor test`. Your computer beeps and your phone buzzes.
 
-**Approvals ring 3 times:** each approval request sends 3 phone alerts, 4 seconds apart, and each one rings and vibrates. Change it with `alektor config approvalRepeat 5` or `alektor config repeatGapSeconds 10`.
+**Approvals ring twice:** each approval request sends 2 phone alerts, 1 second apart, and each one rings and vibrates. Change it with `alektor config approvalRepeat 3` or `alektor config repeatGapSeconds 5`.
 
 **Volume:** the beeps play at the volume you set on your computer, and the phone alert at your phone's notification volume. Just use the normal volume buttons. Approvals are sent as *urgent* alerts, which use the strongest vibration pattern the phone allows.
 
@@ -134,7 +134,7 @@ alektor setup
 
 **Κινητό:** κατέβασε τη δωρεάν εφαρμογή **ntfy**, πάτα **+** και γράψε το «topic» που δείχνει η εντολή `alektor phone`. Μετά τρέξε `alektor test`. Αν θέλεις μόνο δόνηση, βάλε το κινητό στο αθόρυβο (iPhone) ή διάλεξέ το στις ρυθμίσεις του ntfy (Android).
 
-**Εγκρίσεις:** κάθε αίτηση έγκρισης στέλνει 3 ειδοποιήσεις στο κινητό, με 4 δευτερόλεπτα διαφορά, και κάθε μία χτυπάει και δονείται.
+**Εγκρίσεις:** κάθε αίτηση έγκρισης στέλνει 2 ειδοποιήσεις στο κινητό, με 1 δευτερόλεπτο διαφορά, και κάθε μία χτυπάει και δονείται.
 
 **Ένταση:** ρυθμίζεται από την ένταση του υπολογιστή και του κινητού. Οι εγκρίσεις στέλνονται ως «επείγουσες», με τη δυνατότερη δόνηση που επιτρέπει το κινητό.
 
