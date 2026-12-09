@@ -71,6 +71,9 @@ async function mcpSession(messages) {
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'x', hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: 'echo mine' }] }] } }));
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.gemini'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.cursor'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: { other: { command: 'x' } } }));
   fs.writeFileSync(path.join(home, '.codex', 'config.toml'), 'model = "gpt"\n\n[mcp_servers.x]\ncommand = "y"\n');
   let r = await run(['setup']);
   assert.strictEqual(r.status, 0, r.stderr);
@@ -86,9 +89,18 @@ async function mcpSession(messages) {
   assert.ok(/^notify = \[.*"hook", "codex"\] # alektor/m.test(toml));
   assert.ok(toml.indexOf('notify') < toml.indexOf('[mcp_servers.x]'), 'notify is a top-level key');
   assert.strictEqual((toml.match(/^notify/gm) || []).length, 1);
+  const ch = JSON.parse(fs.readFileSync(path.join(home, '.codex', 'hooks.json'), 'utf8'));
+  assert.strictEqual(ch.hooks.PermissionRequest.length, 1);
+  assert.ok(ch.hooks.PermissionRequest[0].hooks[0].command.includes('hook codex-hook'));
+  const gs = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8'));
+  assert.ok(gs.hooks.Notification[0].hooks[0].command.includes('hook gemini'));
+  assert.strictEqual(gs.hooks.Notification[0].hooks[0].name, 'alektor');
+  assert.ok(gs.mcpServers.alektor, 'Gemini MCP added');
+  const cur = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'mcp.json'), 'utf8'));
+  assert.ok(cur.mcpServers.alektor && cur.mcpServers.other, 'Cursor MCP added, others kept');
   const cfg = JSON.parse(fs.readFileSync(path.join(home, '.alektor', 'config.json'), 'utf8'));
   assert.ok(/^alektor-[0-9a-f]{18}$/.test(cfg.topic));
-  console.log('✔ setup: config, Claude Code hooks, Codex notify (idempotent, keeps user settings)');
+  console.log('✔ setup: Claude Code, Codex (hooks + notify), Gemini CLI, Cursor MCP (idempotent, keeps user settings)');
 
   // 3. test command sends a push
   received = [];
@@ -104,17 +116,36 @@ async function mcpSession(messages) {
   assert.ok(received[0].message.includes('permission'));
   console.log('✔ Claude permission request → urgent alert');
 
-  // 5. Claude Stop: short task is quiet, long task alerts with duration
+  // 5. Claude Stop: by default EVERY finished task alerts (no time limit), with duration
   received = [];
   await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's1' }));
   await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Stop', session_id: 's1' }));
-  assert.strictEqual(received.length, 0, 'quick task should not alert');
+  assert.strictEqual(received.length, 1, 'quick task alerts too');
   const sf = path.join(home, '.alektor', 'sessions', 's1.json');
   fs.writeFileSync(sf, JSON.stringify({ start: Date.now() - 125000 }));
   await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Stop', session_id: 's1' }));
-  assert.strictEqual(received.length, 1);
-  assert.ok(/2m 5s/.test(received[0].message), received[0].message);
-  console.log('✔ Claude task end → alert only for long tasks, with duration');
+  assert.ok(/2m 5s/.test(received[1].message), received[1].message);
+  // optional quiet threshold still works
+  await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's2' }));
+  await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Stop', session_id: 's2' }), { ALEKTOR_MIN_SECONDS: '60' });
+  assert.strictEqual(received.length, 2);
+  console.log('✔ Claude task end → alert every time (with duration); optional minSeconds works');
+
+  // 5b. Codex PermissionRequest hook → urgent alert with the command
+  received = [];
+  const r5 = await run(['hook', 'codex-hook'], JSON.stringify({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'npm publish' } }));
+  assert.strictEqual(r5.stdout, '', 'must print nothing so Codex shows its normal prompt');
+  assert.strictEqual(received[0].priority, 5);
+  assert.strictEqual(received[0].message, 'npm publish');
+  console.log('✔ Codex approval request → urgent alert');
+
+  // 5c. Gemini CLI
+  received = [];
+  await run(['hook', 'gemini'], JSON.stringify({ hook_event_name: 'Notification', notification_type: 'ToolPermission', message: 'Allow shell?' }));
+  await run(['hook', 'gemini'], JSON.stringify({ hook_event_name: 'AfterAgent' }));
+  assert.strictEqual(received[0].priority, 5);
+  assert.strictEqual(received[1].priority, 4);
+  console.log('✔ Gemini CLI approval + finish');
 
   // 6. Codex notify payload
   received = [];
@@ -141,6 +172,17 @@ async function mcpSession(messages) {
   assert.ok(replies[2].result.content[0].text.includes('phone: sent'));
   assert.strictEqual(received[0].message, 'Build finished');
   console.log('✔ MCP server: initialize, tools/list, notify_user');
+
+  // 9. uninstall removes only our entries
+  await run(['uninstall']);
+  const s3 = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
+  assert.strictEqual(s3.hooks.Stop.length, 1);
+  assert.strictEqual(s3.hooks.Stop[0].hooks[0].command, 'echo mine');
+  assert.ok(!s3.hooks.Notification);
+  const cur2 = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'mcp.json'), 'utf8'));
+  assert.ok(!cur2.mcpServers.alektor && cur2.mcpServers.other);
+  assert.ok(!/alektor/.test(fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8')));
+  console.log('✔ uninstall removes only alektor entries');
 
   server.close();
   fs.rmSync(home, { recursive: true, force: true });
