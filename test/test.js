@@ -1,0 +1,151 @@
+'use strict';
+// Self-contained tests: run with a fake HOME so nothing real is touched.
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { spawn } = require('child_process');
+
+const BIN = path.join(__dirname, '..', 'bin', 'alektor.js');
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'alektor-test-'));
+
+let received = [];
+const server = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (c) => (body += c));
+  req.on('end', () => {
+    received.push(JSON.parse(body));
+    res.end('{}');
+  });
+});
+
+function env(extra = {}) {
+  return Object.assign({}, process.env, {
+    HOME: home,
+    USERPROFILE: home,
+    ALEKTOR_SERVER: `http://127.0.0.1:${server.address().port}`,
+    ALEKTOR_MODE: 'push',
+  }, extra);
+}
+
+// async: the fake ntfy server lives in this process, so we must not block the event loop
+function run(args, input, extra) {
+  return new Promise((resolve) => {
+    const p = spawn(process.execPath, [BIN, ...args], { env: env(extra) });
+    let stdout = '', stderr = '';
+    p.stdout.on('data', (c) => (stdout += c));
+    p.stderr.on('data', (c) => (stderr += c));
+    p.on('close', (status) => resolve({ status, stdout, stderr }));
+    p.stdin.end(input || '');
+  });
+}
+
+async function mcpSession(messages) {
+  return new Promise((resolve) => {
+    const p = spawn(process.execPath, [BIN, 'mcp'], { env: env() });
+    let out = '';
+    p.stdout.on('data', (c) => {
+      out += c;
+      const lines = out.split('\n').filter(Boolean);
+      if (lines.length >= messages.filter((m) => m.id !== undefined).length) {
+        p.kill();
+        resolve(lines.map((l) => JSON.parse(l)));
+      }
+    });
+    for (const m of messages) p.stdin.write(JSON.stringify(m) + '\n');
+  });
+}
+
+(async () => {
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+
+  // 1. WAV builder
+  const { buildBeepWav } = require(BIN);
+  const wav = buildBeepWav(5, 1400, 0.6);
+  assert.strictEqual(wav.toString('ascii', 0, 4), 'RIFF');
+  assert.strictEqual(wav.toString('ascii', 8, 12), 'WAVE');
+  console.log('✔ beep WAV is valid');
+
+  // 2. setup writes config + Claude + Codex hooks, keeping existing settings
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'x', hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: 'echo mine' }] }] } }));
+  fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.codex', 'config.toml'), 'model = "gpt"\n\n[mcp_servers.x]\ncommand = "y"\n');
+  let r = await run(['setup']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const s = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
+  assert.strictEqual(s.model, 'x');
+  assert.strictEqual(s.hooks.Stop.length, 2, 'user hook kept + ours added');
+  assert.ok(s.hooks.Notification[0].hooks[0].command.includes('hook claude'));
+  // run twice: no duplicates
+  await run(['setup']);
+  const s2 = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
+  assert.strictEqual(s2.hooks.Stop.length, 2, 'no duplicate on re-run');
+  const toml = fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8');
+  assert.ok(/^notify = \[.*"hook", "codex"\] # alektor/m.test(toml));
+  assert.ok(toml.indexOf('notify') < toml.indexOf('[mcp_servers.x]'), 'notify is a top-level key');
+  assert.strictEqual((toml.match(/^notify/gm) || []).length, 1);
+  const cfg = JSON.parse(fs.readFileSync(path.join(home, '.alektor', 'config.json'), 'utf8'));
+  assert.ok(/^alektor-[0-9a-f]{18}$/.test(cfg.topic));
+  console.log('✔ setup: config, Claude Code hooks, Codex notify (idempotent, keeps user settings)');
+
+  // 3. test command sends a push
+  received = [];
+  r = await run(['test']);
+  assert.ok(r.stdout.includes('phone: sent'), r.stdout + r.stderr);
+  assert.strictEqual(received[0].topic, cfg.topic);
+  console.log('✔ test → phone push sent');
+
+  // 4. Claude hooks: approval → urgent push
+  received = [];
+  await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Notification', session_id: 's1', message: 'Claude needs your permission to use Bash' }));
+  assert.strictEqual(received[0].priority, 5);
+  assert.ok(received[0].message.includes('permission'));
+  console.log('✔ Claude permission request → urgent alert');
+
+  // 5. Claude Stop: short task is quiet, long task alerts with duration
+  received = [];
+  await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's1' }));
+  await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Stop', session_id: 's1' }));
+  assert.strictEqual(received.length, 0, 'quick task should not alert');
+  const sf = path.join(home, '.alektor', 'sessions', 's1.json');
+  fs.writeFileSync(sf, JSON.stringify({ start: Date.now() - 125000 }));
+  await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Stop', session_id: 's1' }));
+  assert.strictEqual(received.length, 1);
+  assert.ok(/2m 5s/.test(received[0].message), received[0].message);
+  console.log('✔ Claude task end → alert only for long tasks, with duration');
+
+  // 6. Codex notify payload
+  received = [];
+  await run(['hook', 'codex', JSON.stringify({ type: 'agent-turn-complete', 'last-assistant-message': 'All tests pass.' })]);
+  assert.strictEqual(received[0].message, 'All tests pass.');
+  console.log('✔ Codex turn complete → alert with last message');
+
+  // 7. Greek language
+  received = [];
+  await run(['notify', '--event', 'approval'], '', { ALEKTOR_LANG: 'el' });
+  assert.strictEqual(received[0].title, 'Ο agent σε χρειάζεται');
+  console.log('✔ Greek texts');
+
+  // 8. MCP server
+  received = [];
+  const replies = await mcpSession([
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } },
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'notify_user', arguments: { event: 'done', message: 'Build finished' } } },
+  ]);
+  assert.strictEqual(replies[0].result.serverInfo.name, 'alektor');
+  assert.strictEqual(replies[1].result.tools[0].name, 'notify_user');
+  assert.ok(replies[2].result.content[0].text.includes('phone: sent'));
+  assert.strictEqual(received[0].message, 'Build finished');
+  console.log('✔ MCP server: initialize, tools/list, notify_user');
+
+  server.close();
+  fs.rmSync(home, { recursive: true, force: true });
+  console.log('\nAll tests passed.');
+})().catch((e) => {
+  console.error('✘', e);
+  process.exit(1);
+});
