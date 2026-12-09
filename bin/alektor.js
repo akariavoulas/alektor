@@ -18,7 +18,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const HOME_DIR = path.join(os.homedir(), '.alektor');
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 const SESSIONS_DIR = path.join(HOME_DIR, 'sessions');
@@ -53,11 +53,11 @@ const DEFAULTS = {
   mode: 'both', // 'sound' | 'push' | 'both' | 'off'
   beeps: 5, // how many "tik" beeps on the computer
   beepFrequency: 1400, // Hz
-  beepVolume: 0.6, // 0..1
+  beepVolume: 1, // 0..1 of the system volume: 1 = loudness follows the computer's own volume control
   ntfyServer: 'https://ntfy.sh',
   topic: '', // secret ntfy topic (random by default)
   language: 'en',
-  minSeconds: 30, // "done" alerts only for tasks that ran at least this long (0 = always)
+  minSeconds: 0, // "done" alerts only for tasks that ran at least this long (0 = always alert)
   desktopPopup: true, // also show a desktop notification when possible
 };
 
@@ -369,6 +369,45 @@ async function hookCodex(argv) {
   }
 }
 
+async function readHookInput() {
+  try {
+    return JSON.parse((await readStdin()) || '{}');
+  } catch (_) {
+    return {};
+  }
+}
+
+// Codex hooks.json: PermissionRequest = Codex is about to ask for approval.
+// We print nothing on stdout, so Codex shows its normal approval prompt.
+async function hookCodexHook() {
+  const input = await readHookInput();
+  const ev = input.hook_event_name || '';
+  if (ev === 'PermissionRequest') {
+    const ti = input.tool_input || {};
+    let what = ti.description || ti.command || input.tool_name || '';
+    if (Array.isArray(what)) what = what.join(' ');
+    await notify({ event: 'approval', message: what ? String(what) : undefined });
+  } else if (ev === 'Stop') {
+    await notify({ event: 'done' });
+  }
+}
+
+// Gemini CLI hooks: Notification (e.g. ToolPermission) and AfterAgent (turn finished).
+async function hookGemini() {
+  const input = await readHookInput();
+  const ev = input.hook_event_name || '';
+  if (ev === 'Notification') await notify({ event: 'approval', message: input.message || undefined });
+  else if (ev === 'AfterAgent' || ev === 'Stop') await notify({ event: 'done' });
+}
+
+// Any other agent with hooks that pass JSON on stdin (Claude-style field names).
+async function hookGeneric() {
+  const input = await readHookInput();
+  const text = JSON.stringify(input).toLowerCase();
+  const approval = /permission|approval|confirm|input/.test(String(input.hook_event_name || input.notification_type || '').toLowerCase());
+  await notify({ event: approval || /permission_prompt/.test(text) ? 'approval' : 'done', message: input.message || undefined });
+}
+
 // ---------------------------------------------------------------- setup (install hooks)
 function installSelf() {
   ensureDir(HOME_DIR);
@@ -382,72 +421,180 @@ function fwd(p) {
 }
 
 function hookCommand(kind) {
-  return `"${fwd(process.execPath)}" "${fwd(INSTALLED_SCRIPT)}" hook ${kind}`;
+  // A bare `node` works the same in cmd, PowerShell and bash; a quoted path does not in PowerShell.
+  const node = which('node') ? 'node' : `"${fwd(process.execPath)}"`;
+  return `${node} "${fwd(INSTALLED_SCRIPT)}" hook ${kind}`;
 }
 
-function setupClaude() {
-  const dir = path.join(os.homedir(), '.claude');
-  const file = path.join(dir, 'settings.json');
-  ensureDir(dir);
-  let settings = {};
-  if (fs.existsSync(file)) {
-    const raw = fs.readFileSync(file, 'utf8');
-    try {
-      settings = raw.trim() ? JSON.parse(raw) : {};
-    } catch (e) {
-      throw new Error(`Could not read ${file} (invalid JSON). Fix it and run setup again.`);
-    }
-    fs.writeFileSync(file + '.alektor-backup', raw, 'utf8');
+// ---- generic helpers for JSON config files
+function readJson(file) {
+  if (!fs.existsSync(file)) return {};
+  const raw = fs.readFileSync(file, 'utf8');
+  if (!raw.trim()) return {};
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch (e) {
+    throw new Error(`Could not read ${file} (invalid JSON). Fix it and run setup again.`);
   }
-  settings.hooks = settings.hooks || {};
-  const cmd = hookCommand('claude');
-  for (const ev of ['UserPromptSubmit', 'Notification', 'Stop']) {
-    const list = Array.isArray(settings.hooks[ev]) ? settings.hooks[ev] : [];
-    // remove older alektor entries, keep everything else untouched
-    const cleaned = list
-      .map((g) => Object.assign({}, g, { hooks: (g.hooks || []).filter((h) => !/alektor/.test(h.command || '')) }))
+  if (!fs.existsSync(file + '.alektor-backup')) fs.writeFileSync(file + '.alektor-backup', raw, 'utf8');
+  return data;
+}
+function writeJson(file, data) {
+  ensureDir(path.dirname(file));
+  fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
+}
+const isOurs = (h) => /alektor/.test(String((h && (h.command || h.name)) || ''));
+/** Remove our hook entries from a Claude/Codex/Gemini style hooks object. */
+function stripHooks(hooks) {
+  for (const ev of Object.keys(hooks || {})) {
+    if (!Array.isArray(hooks[ev])) continue;
+    hooks[ev] = hooks[ev]
+      .map((g) => Object.assign({}, g, { hooks: (g.hooks || []).filter((h) => !isOurs(h)) }))
       .filter((g) => g.hooks.length > 0);
-    cleaned.push({ matcher: '', hooks: [{ type: 'command', command: cmd, timeout: 30 }] });
-    settings.hooks[ev] = cleaned;
+    if (hooks[ev].length === 0) delete hooks[ev];
   }
-  fs.writeFileSync(file, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+}
+/** Add our hook to the given events (removing older copies first). */
+function addHooks(file, kind, events, extra = {}) {
+  const data = readJson(file);
+  data.hooks = data.hooks && typeof data.hooks === 'object' ? data.hooks : {};
+  stripHooks(data.hooks);
+  for (const ev of events) {
+    const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : [];
+    const { matcher, ...handlerExtra } = extra;
+    const handler = Object.assign({ type: 'command', command: hookCommand(kind), timeout: 30 }, handlerExtra);
+    // no matcher = match everything (Claude Code, Codex); Gemini uses "*"
+    list.push(matcher ? { matcher, hooks: [handler] } : { hooks: [handler] });
+    data.hooks[ev] = list;
+  }
+  writeJson(file, data);
   return file;
 }
 
+// ---- Claude Code: ~/.claude/settings.json
+function setupClaude() {
+  return addHooks(path.join(os.homedir(), '.claude', 'settings.json'), 'claude', ['UserPromptSubmit', 'Notification', 'Stop']);
+}
+
+// ---- OpenAI Codex: ~/.codex/hooks.json (PermissionRequest) + notify in config.toml (turn complete)
 function tomlString(s) {
   return '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
 }
-
 function setupCodex() {
   const dir = path.join(os.homedir(), '.codex');
-  const file = path.join(dir, 'config.toml');
   ensureDir(dir);
-  let raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  if (raw) fs.writeFileSync(file + '.alektor-backup', raw, 'utf8');
+  // 1) approvals: Codex hooks (PermissionRequest fires right before Codex asks for approval)
+  addHooks(path.join(dir, 'hooks.json'), 'codex-hook', ['PermissionRequest']);
+  // 2) task finished: the classic `notify` program (works in every Codex version, no trust step)
+  const file = path.join(dir, 'config.toml');
+  const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  if (raw && !fs.existsSync(file + '.alektor-backup')) fs.writeFileSync(file + '.alektor-backup', raw, 'utf8');
   const line = `notify = [${[fwd(process.execPath), fwd(INSTALLED_SCRIPT), 'hook', 'codex'].map(tomlString).join(', ')}] # alektor`;
   const lines = raw.split(/\r?\n/);
-  // top-level keys end at the first [table]
-  const firstTable = lines.findIndex((l) => /^\s*\[/.test(l));
+  const firstTable = lines.findIndex((l) => /^\s*\[/.test(l)); // top-level keys end at the first [table]
   const topEnd = firstTable === -1 ? lines.length : firstTable;
   const existing = lines.findIndex((l, i) => i < topEnd && /^\s*notify\s*=/.test(l));
-  if (existing !== -1) {
-    if (!/alektor/.test(lines[existing])) {
-      return { file, skipped: true, reason: 'a different "notify" command already exists in config.toml' };
-    }
-    lines[existing] = line;
+  let note = '';
+  if (existing !== -1 && !/alektor/.test(lines[existing])) {
+    note = ' (kept your own "notify" command; only approvals are hooked)';
   } else {
-    lines.splice(0, 0, line);
+    if (existing !== -1) lines[existing] = line;
+    else lines.splice(0, 0, line);
+    fs.writeFileSync(file, lines.join('\n').replace(/\n*$/, '\n'), 'utf8');
   }
-  fs.writeFileSync(file, lines.join('\n').replace(/\n*$/, '\n'), 'utf8');
-  return { file, skipped: false };
+  return `${path.join(dir, 'hooks.json')} + ${file}${note}`;
+}
+
+// ---- Google Gemini CLI: ~/.gemini/settings.json (Notification = tool permission, AfterAgent = done)
+function setupGemini() {
+  const dir = path.join(os.homedir(), '.gemini');
+  if (!fs.existsSync(dir)) return null;
+  return addHooks(path.join(dir, 'settings.json'), 'gemini', ['Notification', 'AfterAgent'], { name: 'alektor', matcher: '*' });
+}
+
+// ---- MCP clients (Cursor, Claude Desktop, Windsurf, Gemini CLI, ...): register the notify_user tool
+function mcpEntry() {
+  return { command: fwd(process.execPath), args: [fwd(INSTALLED_SCRIPT), 'mcp'] };
+}
+function mcpClientFiles() {
+  const h = os.homedir();
+  const appData = process.env.APPDATA || path.join(h, 'AppData', 'Roaming');
+  const claudeDesktopDir =
+    process.platform === 'win32'
+      ? path.join(appData, 'Claude')
+      : process.platform === 'darwin'
+      ? path.join(h, 'Library', 'Application Support', 'Claude')
+      : path.join(h, '.config', 'Claude');
+  return [
+    ['Cursor', path.join(h, '.cursor'), 'mcp.json'],
+    ['Claude Desktop', claudeDesktopDir, 'claude_desktop_config.json'],
+    ['Windsurf', path.join(h, '.codeium', 'windsurf'), 'mcp_config.json'],
+    ['Gemini CLI', path.join(h, '.gemini'), 'settings.json'],
+  ];
+}
+function setupMcpClients() {
+  const done = [];
+  for (const [name, dir, fileName] of mcpClientFiles()) {
+    if (!fs.existsSync(dir)) continue; // only agents that are installed
+    try {
+      const file = path.join(dir, fileName);
+      const data = readJson(file);
+      data.mcpServers = data.mcpServers && typeof data.mcpServers === 'object' ? data.mcpServers : {};
+      data.mcpServers.alektor = mcpEntry();
+      writeJson(file, data);
+      done.push(`${name} (${file})`);
+    } catch (e) {
+      done.push(`${name}: ${e.message}`);
+    }
+  }
+  return done;
+}
+
+// ---- uninstall: remove every alektor entry we added
+function uninstall() {
+  const h = os.homedir();
+  const out = [];
+  const hookFiles = [
+    path.join(h, '.claude', 'settings.json'),
+    path.join(h, '.codex', 'hooks.json'),
+    path.join(h, '.gemini', 'settings.json'),
+  ];
+  for (const f of hookFiles) {
+    if (!fs.existsSync(f)) continue;
+    try {
+      const d = JSON.parse(fs.readFileSync(f, 'utf8') || '{}');
+      if (d.hooks) stripHooks(d.hooks);
+      writeJson(f, d);
+      out.push(f);
+    } catch (_) {}
+  }
+  for (const [, dir, fileName] of mcpClientFiles()) {
+    const f = path.join(dir, fileName);
+    if (!fs.existsSync(f)) continue;
+    try {
+      const d = JSON.parse(fs.readFileSync(f, 'utf8') || '{}');
+      if (d.mcpServers && d.mcpServers.alektor) {
+        delete d.mcpServers.alektor;
+        writeJson(f, d);
+        out.push(f);
+      }
+    } catch (_) {}
+  }
+  const toml = path.join(h, '.codex', 'config.toml');
+  if (fs.existsSync(toml)) {
+    const raw = fs.readFileSync(toml, 'utf8');
+    const cleaned = raw.split(/\r?\n/).filter((l) => !/^\s*notify\s*=.*# alektor\s*$/.test(l)).join('\n');
+    if (cleaned !== raw) {
+      fs.writeFileSync(toml, cleaned, 'utf8');
+      out.push(toml);
+    }
+  }
+  return out;
 }
 
 function mcpSnippet() {
-  return JSON.stringify(
-    { mcpServers: { 'alektor': { command: fwd(process.execPath), args: [fwd(INSTALLED_SCRIPT), 'mcp'] } } },
-    null,
-    2
-  );
+  return JSON.stringify({ mcpServers: { alektor: mcpEntry() } }, null, 2);
 }
 
 // ---------------------------------------------------------------- MCP server (stdio, JSON-RPC 2.0)
@@ -554,7 +701,7 @@ function parseFlags(args) {
 const HELP = `alektor ${VERSION} — wake the human when the AI agent is done or needs approval
 
 Usage:
-  alektor setup [claude|codex|all]   Install + hook into Claude Code / Codex (default: all)
+  alektor setup [claude|codex|gemini|mcp|all]  Install + hook into your agents (default: all)\n  alektor uninstall                     Remove all alektor hooks / MCP entries
   alektor test                       Send a test alert (beeps + phone)
   alektor notify [message] [--event done|approval|info] [--title T]
   alektor phone                      Show how to get alerts on your phone
@@ -566,7 +713,7 @@ Settings (alektor config <key> <value>):
   mode         both | sound | push | off   (default: both)
   beeps        number of "tik" beeps        (default: 5)
   language     en | el                      (default: system language)
-  minSeconds   alert "done" only if the task took at least N seconds (default: 30)
+  minSeconds   alert "done" only if the task took at least N seconds (default: 0 = always)
   ntfyServer   ntfy server URL              (default: https://ntfy.sh)
   topic        your secret ntfy topic       (auto-generated)
 `;
@@ -579,7 +726,12 @@ function phoneInfo(cfg) {
     '  2. In the app tap "+" (Subscribe to topic) and enter this topic:',
     `       ${cfg.topic}`,
     '     (or open this link on the phone: ' + url + ' )',
-    '  3. Run "alektor test" — your phone should buzz.',
+    '  3. Run "alektor test" — your phone should ring and buzz.',
+    '  Sound or vibration only? The phone decides that:',
+    '   - iPhone: silent switch / Action button on silent = vibration only;',
+    '     Settings > Notifications > ntfy to change sound and banners.',
+    '   - Android: in the ntfy app, open the topic > Notification settings,',
+    '     choose sound and/or vibration for each priority.',
     '  Keep the topic secret: anyone who knows it can send you alerts.',
   ].join('\n');
 }
@@ -612,26 +764,31 @@ async function main() {
       const cfg = ensureConfig();
       const script = installSelf();
       console.log(`✔ alektor installed at ${script}`);
-      if (target === 'claude' || target === 'all') {
+      const step = (label, fn) => {
         try {
-          console.log(`✔ Claude Code hooks added: ${setupClaude()}`);
+          const r = fn();
+          if (r) console.log(`✔ ${label}: ${r}`);
         } catch (e) {
-          console.log(`✘ Claude Code: ${e.message}`);
+          console.log(`✘ ${label}: ${e.message}`);
         }
+      };
+      if (target === 'claude' || target === 'all') step('Claude Code hooks', setupClaude);
+      if (target === 'codex' || target === 'all') step('OpenAI Codex hooks', setupCodex);
+      if (target === 'gemini' || target === 'all') step('Gemini CLI hooks', setupGemini);
+      if (target === 'mcp' || target === 'all') {
+        for (const line of setupMcpClients()) console.log(`✔ MCP tool notify_user added: ${line}`);
       }
-      if (target === 'codex' || target === 'all') {
-        try {
-          const r = setupCodex();
-          if (r.skipped) console.log(`! Codex: skipped — ${r.reason} (${r.file})`);
-          else console.log(`✔ Codex notify added: ${r.file}`);
-        } catch (e) {
-          console.log(`✘ Codex: ${e.message}`);
-        }
-      }
-      console.log('\nOther agents (Cursor, Claude Desktop, Windsurf, Cline...) — add this MCP server:');
+      console.log('\nAny other agent (Grok, Copilot, Cline, Continue, Zed...) — add this MCP server:');
       console.log(mcpSnippet());
+      console.log('...or let it run the command:  alektor notify --event approval "I need your OK"');
       console.log('\n' + phoneInfo(cfg));
-      console.log('\nRestart Claude Code / Codex, then run: alektor test');
+      console.log('\nRestart your agents. In Codex, type /hooks once and trust the alektor hook.');
+      console.log('Then run: alektor test');
+      return;
+    }
+    case 'uninstall': {
+      for (const f of uninstall()) console.log(`✔ removed from ${f}`);
+      console.log('Done. To remove the program too: npm uninstall -g alektor');
       return;
     }
     case 'phone': {
@@ -676,7 +833,9 @@ async function main() {
       const kind = rest[0];
       if (kind === 'claude') await hookClaude();
       else if (kind === 'codex') await hookCodex(argv.slice(2));
-      else await notify({ event: 'done' });
+      else if (kind === 'codex-hook') await hookCodexHook();
+      else if (kind === 'gemini') await hookGemini();
+      else await hookGeneric();
       return;
     }
     case 'mcp':
