@@ -115,19 +115,26 @@ $ChatItem.Add_Click({ Switch-AlektorChannel 'chat' })
 $CodeItem.Add_Click({ Switch-AlektorChannel 'code' })
 $Tray.ContextMenuStrip.Items.Add('Repair Claude Chat').Add_Click({
     & $Node $Cli setup chat | Out-Null
-    if ($LASTEXITCODE) {
-        [Windows.Forms.MessageBox]::Show("Check the Claude Desktop configuration. An invalid or conflicting entry was kept.", 'Alektor') | Out-Null
-    } else {
-        [Windows.Forms.MessageBox]::Show("Alektor verified notify_user. Fully quit and reopen Claude Desktop.", 'Alektor') | Out-Null
-    }
 })
 $Tray.ContextMenuStrip.Items.Add('Test').Add_Click({ Start-Process $Node -ArgumentList ('"' + $Cli + '" test') -WindowStyle Hidden })
 $Tray.ContextMenuStrip.Items.Add('Settings').Add_Click({ Start-Process notepad.exe -ArgumentList ('"' + (Join-Path $Root 'config.json') + '"') })
 $Tray.ContextMenuStrip.Items.Add('Exit').Add_Click({ [Windows.Forms.Application]::Exit() })
+# The Startup shortcut runs this at every sign-in. Keep checks off the UI
+# thread. No prompts, no app restarts, and at most one worker at a time.
+$script:NextCheck = [DateTime]::UtcNow.AddSeconds(30)
+$script:Worker = $null
+function Start-AlektorCheck {
+    if ([DateTime]::UtcNow -lt $script:NextCheck) { return }
+    $script:NextCheck = [DateTime]::UtcNow.AddMinutes(5)
+    if ($script:Worker -and !$script:Worker.HasExited) { return }
+    if ($script:Worker) { $script:Worker.Dispose() }
+    $script:Worker = Start-Process $Node -ArgumentList ('"' + $Cli + '" _recheck') -WindowStyle Hidden -PassThru
+}
 $Timer = New-Object Windows.Forms.Timer
 $Timer.Interval = 1000
 $Timer.Add_Tick({
-    if (-not (Test-Path (Join-Path $Root 'desktop-installed'))) { [Windows.Forms.Application]::Exit() }
+    if (-not (Test-Path (Join-Path $Root 'desktop-installed'))) { [Windows.Forms.Application]::Exit(); return }
+    Start-AlektorCheck
     Update-AlektorTray
 })
 Update-AlektorTray

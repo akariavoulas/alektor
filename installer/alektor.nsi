@@ -9,7 +9,7 @@ UninstPage uninstConfirm
 UninstPage instfiles
 !define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\Alektor"
 Function .onInit
-  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "Alektor 2.1 • Andreas Kariavoulas • MIT$\r$\n$\r$\nQuit Claude Desktop first. Alektor adds sound and ntfy phone alerts, Node.js via winget if needed, settings backups, MCP, hooks and a tray at sign-in.$\r$\n$\r$\nTwo switches in the tray and Start menu, both ON by default:$\r$\nA. Claude Chat (notify_user)$\r$\nB. Code (Claude Code, Codex, Gemini hooks)$\r$\n$\r$\nΚλείσε πλήρως το Claude Desktop. Το Alektor προσθέτει ήχο και ειδοποιήσεις ntfy, Node.js αν λείπει, αντίγραφα ρυθμίσεων, MCP, hooks και εικονίδιο κατά τη σύνδεση.$\r$\n$\r$\nΔύο διακόπτες στο εικονίδιο και στην Έναρξη, αρχικά ενεργοί:$\r$\nΑ. Συνομιλίες Claude (notify_user)$\r$\nΒ. Κώδικας (Claude Code, Codex, Gemini)" IDOK +2
+  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "Alektor 2.2.0 • Andreas Kariavoulas • MIT$\r$\n$\r$\nAlektor adds sound and ntfy phone alerts, Node.js via winget if needed, settings backups, MCP, hooks and a tray at sign-in. It checks for new or reset agent settings every five minutes.$\r$\n$\r$\nTwo switches in the tray and Start menu, both ON by default:$\r$\nA. Claude Chat (notify_user)$\r$\nB. Code (Claude Code, Codex, Gemini hooks)$\r$\n$\r$\nΤο Alektor προσθέτει ήχο και ειδοποιήσεις ntfy, Node.js αν λείπει, αντίγραφα ρυθμίσεων, MCP, hooks και εικονίδιο κατά τη σύνδεση. Ελέγχει τις ρυθμίσεις των εφαρμογών κάθε πέντε λεπτά.$\r$\n$\r$\nΔύο διακόπτες στο εικονίδιο και στην Έναρξη, αρχικά ενεργοί:$\r$\nΑ. Συνομιλίες Claude (notify_user)$\r$\nΒ. Κώδικας (Claude Code, Codex, Gemini)" IDOK +2
   Abort
 FunctionEnd
 Section

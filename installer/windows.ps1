@@ -26,8 +26,9 @@ try {
     & npm.cmd install --global --offline --ignore-scripts --no-audit --no-fund (Join-Path $PSScriptRoot 'alektor.tgz')
     if ($LASTEXITCODE) { throw 'npm install failed.' }
     $Cli = Join-Path (& npm.cmd root --global) 'alektor\bin\alektor.js'
-    & node.exe $Cli setup
-    if ($LASTEXITCODE) { throw "Check agent settings for invalid JSON or a conflicting MCP entry, then run this installer again.`nΈλεγξε τις ρυθμίσεις για σφάλμα JSON ή διπλή εγγραφή MCP και άνοιξε ξανά το πρόγραμμα εγκατάστασης." }
+    [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+    & node.exe $Cli setup --installer
+    if ($LASTEXITCODE) { throw 'Αποτυχία εγκατάστασης του Alektor.' }
     & node.exe $Cli desktop-install
     if ($LASTEXITCODE) { throw 'Desktop installation failed.' }
     & node.exe (Join-Path $PSScriptRoot 'pair.js')
@@ -35,8 +36,10 @@ try {
     Start-Process (Join-Path $PSScriptRoot 'pair.html')
     Show-AlektorMessage "Subscribe using the QR code in your browser. Click OK to test.`nΚάνε εγγραφή με το QR στον browser. Πάτησε OK για δοκιμή."
     & node.exe $Cli test
-    if ($LASTEXITCODE) { throw 'Installed, but ntfy failed. Check your connection and choose Test in the tray.' }
-    Show-AlektorMessage "Alektor verified notify_user locally. Reopen Claude Desktop and check Local MCP servers. Toggle Claude Chat and Code separately in the tray or Start menu. In Codex, trust Alektor in /hooks.`n`nΤο notify_user ελέγχθηκε τοπικά. Άνοιξε ξανά το Claude Desktop και έλεγξε τους τοπικούς MCP servers. Άλλαξε χωριστά Chat και Code από το εικονίδιο ή την Έναρξη. Στο Codex επίλεξε το Alektor στο /hooks."
+    $Failed = $LASTEXITCODE
+    $Summary = (& node.exe $Cli _summary) -join "`n"
+    if ($Failed) { $Summary += "`nΔεν στάλθηκε η δοκιμή στο κινητό." }
+    Show-AlektorMessage $Summary
 } catch {
     Show-AlektorMessage $_.Exception.Message
     exit 1

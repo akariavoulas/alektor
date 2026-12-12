@@ -19,13 +19,13 @@ dialog() {
     terminal) printf '%s\n' "$1"; read -rp 'OK [Enter] · Cancel [Ctrl+C] ' _ </dev/tty ;;
   esac
 }
-dialog 'Alektor 2.1 · Andreas Kariavoulas · MIT
+dialog 'Alektor 2.2.0 · Andreas Kariavoulas · MIT
 
-Quit Claude Desktop first. Get sound and ntfy phone alerts. Setup installs Node.js locally if needed, backs up settings and adds MCP, hooks and Desktop shortcuts. Two switches start ON by default.
+Get sound and ntfy phone alerts. Setup installs Node.js locally if needed, backs up settings and adds MCP, hooks and Desktop shortcuts. Two switches start ON by default.
 A. Claude Chat (notify_user)
 B. Code (Claude Code, Codex, Gemini hooks)
 
-Κλείσε πλήρως το Claude Desktop. Ήχος και ειδοποιήσεις ntfy στο κινητό. Εγκαθιστά τοπικά το Node.js αν λείπει, κρατά αντίγραφα και προσθέτει MCP, hooks και συντομεύσεις. Οι δύο διακόπτες ξεκινούν ενεργοί.
+Ήχος και ειδοποιήσεις ntfy στο κινητό. Εγκαθιστά τοπικά το Node.js αν λείπει, κρατά αντίγραφα και προσθέτει MCP, hooks και συντομεύσεις. Οι δύο διακόπτες ξεκινούν ενεργοί.
 Α. Συνομιλίες Claude (notify_user)
 Β. Κώδικας (Claude Code, Codex, Gemini)' || exit 0
 trap 'dialog "Setup failed. Check the network and agent configuration files. / Η εγκατάσταση απέτυχε. Έλεγξε το δίκτυο και τις ρυθμίσεις." || true' ERR
@@ -58,7 +58,7 @@ else
   cp "${archive%.tar.gz}/bin/node" "$root/node"
   runtime="$root/node"
 fi
-"$runtime" bin/alektor.js setup
+"$runtime" bin/alektor.js setup --installer
 "$runtime" bin/alektor.js desktop-install
 wrapper="$HOME/.local/bin/alektor"
 if [[ ! -e "$wrapper" ]] || grep -q '^# Alektor installer$' "$wrapper"; then
@@ -77,7 +77,9 @@ fi
 "$runtime" pair.js --terminal
 if [[ "$platform" == Darwin ]]; then open pair.html || true
 elif [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then xdg-open "$tmp/pair.html" || true; fi
-dialog 'Subscribe in ntfy, then click OK to test. Restart Claude Desktop and your agents. Switch Chat or Code from the Desktop.
-Κάνε εγγραφή στο ntfy και πάτησε OK για δοκιμή. Άνοιξε ξανά το Claude Desktop και τους agents. Άλλαξε Chat ή Code από την επιφάνεια εργασίας.' || exit 0
-"$runtime" bin/alektor.js test
-echo 'Restart your agents / Επανεκκίνηση των εφαρμογών. Codex: /hooks'
+dialog 'Subscribe in ntfy, then click OK to test.
+Κάνε εγγραφή στο ntfy και πάτησε OK για δοκιμή.' || exit 0
+summary=$("$runtime" bin/alektor.js _summary)
+if ! "$runtime" bin/alektor.js test; then summary+=$'\nΔεν στάλθηκε η δοκιμή στο κινητό.'; fi
+if [[ "$ui" == terminal ]]; then printf '%s\n' "$summary"
+else dialog "$summary" || true; fi

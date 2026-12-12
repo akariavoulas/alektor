@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.0 — Unreleased
+
+- Discover Windows Claude Desktop profiles under `Claude-Data` before legacy MSIX and roaming paths. Keep unrelated bytes intact, save private snapshots, refuse invalid configurations and replace files atomically.
+- Register and remove Claude Desktop MCP with the Chat switch. Ask before closing a running Windows app, reopen it, verify the saved entry and retry once on a rewrite.
+- Detect additional local agents, editor profiles and compatible MCP configuration files. Recheck at Windows sign-in and every five minutes while the tray is running. Defer changes to a running Claude Desktop during silent checks.
+- Distinguish observed client contact from local verification in the Greek installer summary. Extend `doctor` with paths, process state and `--no-test`.
+
 ## 2.1.0 — Unreleased
 
 - Registered Claude Desktop MCP in Windows MSIX and classic profiles and macOS Application Support. Setup and doctor now verify that the local server advertises `notify_user`. Added Repair Claude Chat to the Windows tray.

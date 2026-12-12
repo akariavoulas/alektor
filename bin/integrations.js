@@ -3,24 +3,19 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const crypto = require('node:crypto');
+const { read, json, parse, patch, save, digest, record, snapshot, atomic } = require('./settings');
+const { discover, claudeProfiles, desktop, codex } = require('./discovery');
+const { controller, synchronize } = require('./claude');
+const { clientId, saveReport, observed } = require('./connections');
 const { spawnSync } = require('node:child_process');
-const { home, claudeEvents } = require('./alerts.cjs');
+const { home, claudeEvents, setEnabled } = require('./alerts.cjs');
 const user = os.homedir();
 const script = path.join(home, 'alektor.js');
-const assets = ['alektor.js', 'alerts.cjs', 'desktop.js', 'integrations.js', 'windows.ps1', 'toast.ps1', 'notification.jxa'];
+const assets = ['alektor.js', 'alerts.cjs', 'desktop.js', 'integrations.js', 'windows.ps1',
+  'settings.js', 'discovery.js', 'connections.js', 'claude.js', 'claude.ps1', 'toast.ps1', 'notification.jxa'];
 const fwd = p => p.replace(/\\/g, '/');
 const mcpEntry = () => ({ command: fwd(process.execPath), args: [fwd(script), 'mcp'] });
-const codexDir = process.env.CODEX_HOME || path.join(user, '.codex');
-const claudeDir = process.env.CLAUDE_CONFIG_DIR || path.join(user, '.claude');
-const codexConfig = path.join(codexDir, 'config.toml');
-const grokConfig = path.join(user, '.grok', 'config.toml');
-const hookAgents = [
-  ['Claude Code', path.join(claudeDir, 'settings.json'), 'claude', claudeEvents],
-  ['OpenAI Codex', path.join(codexDir, 'hooks.json'), 'codex-hook', ['PermissionRequest']],
-  ['Gemini CLI', path.join(user, '.gemini', 'settings.json'), 'gemini', ['Notification', 'AfterAgent']],
-];
-
+const codexSettings = hooksFile => path.join(path.dirname(hooksFile), 'config.toml');
 function installSelf() {
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   if (path.resolve(__dirname) !== home) {
@@ -29,40 +24,6 @@ function installSelf() {
   return script;
 }
 
-function read(file) {
-  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-}
-function json(file) {
-  try {
-    const data = JSON.parse(read(file).replace(/^\uFEFF/, '').trim() || '{}');
-    if (!data || Array.isArray(data) || typeof data !== 'object') throw new Error();
-    return data;
-  } catch { throw new Error('Invalid JSON, left unchanged: ' + file); }
-}
-const digest = value => crypto.createHash('sha256').update(value).digest('hex');
-const record = file => path.join(home, 'backups', digest(file) + '.json');
-
-// The first backup stays byte-for-byte intact across upgrades. Record the
-// installed hash so uninstall can preserve edits made after setup.
-function save(file, content) {
-  const before = read(file);
-  if (before === content) return;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const backup = file + '.alektor-backup';
-  const state = json(record(file));
-  if (!state.installed) {
-    state.created = !fs.existsSync(file);
-    if (!state.created && !fs.existsSync(backup)) fs.writeFileSync(backup, before, { mode: 0o600, flag: 'wx' });
-    if (!state.created) {
-      state.original = digest(read(backup));
-      // Older versions may have left a backup from before a user edit.
-      if (state.original !== digest(before)) state.edited = true;
-    }
-  } else if (digest(before) !== state.installed) state.edited = true;
-  fs.mkdirSync(path.dirname(record(file)), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(record(file), JSON.stringify({ ...state, installed: digest(content) }));
-  fs.writeFileSync(file, content, { mode: 0o600 });
-}
 const stringify = data => JSON.stringify(data, null, 2) + '\n';
 
 function hookCommand(kind) {
@@ -93,7 +54,9 @@ function stripHooks(hooks, matches = isOurs) {
 }
 
 function addHooks(file, kind, events) {
-  const data = json(file);
+  const before = fs.existsSync(file) ? read(file) : null;
+  const data = parse(before ?? '{}', file).data;
+  const initial = JSON.stringify(data.hooks);
   data.hooks ??= {};
   if (Array.isArray(data.hooks) || typeof data.hooks !== 'object') throw new Error('Invalid hooks: ' + file);
   const cloud = kind === 'project';
@@ -112,7 +75,7 @@ function addHooks(file, kind, events) {
     (data.hooks[event] ??= []).push(group);
   }
   if (cloud) fs.writeFileSync(file, stringify(data));
-  else save(file, stringify(data));
+  else if (JSON.stringify(data.hooks) !== initial) save(file, patch(before ?? '{}', file, ['hooks'], data.hooks), before);
 }
 function projectHooks(root) {
   const dir = path.join(root, '.claude');
@@ -129,48 +92,20 @@ function projectHooks(root) {
 
 const codexLine = 'notify = [' + [fwd(process.execPath), fwd(script), 'hook', 'codex'].map(s => JSON.stringify(s)).join(', ') + '] # alektor';
 const ownNotify = /^\s*notify\s*=.*# alektor[ \t]*\r?$/m;
-function setupCodex() {
+function setupCodex(codexConfig) {
   const raw = read(codexConfig);
   const top = raw.split(/^\s*\[/m, 1)[0];
   if (/^\s*notify\s*=/m.test(top) && !ownNotify.test(top)) return ' (existing notify kept, only approvals installed)';
-  save(codexConfig, ownNotify.test(top) ? raw.replace(ownNotify, () => codexLine) : codexLine + '\n' + raw);
+  save(codexConfig, ownNotify.test(top) ? raw.replace(ownNotify, () => codexLine) : codexLine + '\n' + raw, fs.existsSync(codexConfig) ? raw : null);
   return '';
 }
 
-// Claude Desktop's local stdio servers live in its data directory, not
-// CLAUDE_CONFIG_DIR. See the Anthropic and Microsoft references in README.
 function claudeDesktopFiles(platform, base) {
-  const filename = 'claude_desktop_config.json';
-  const standard = path.join(base, 'Claude', filename);
-  if (platform !== 'win32') return [standard];
-
-  const local = process.env.LOCALAPPDATA || path.join(user, 'AppData', 'Local');
-  const packaged = path.join(local, 'Packages', 'Claude_pzs8sxrjxfjjc');
-  if (!fs.existsSync(packaged)) return [standard];
-  const redirected = path.join(packaged, 'LocalCache', 'Roaming', 'Claude', filename);
-  // MSIX reads its private copy first, then falls back to the real AppData
-  // file. Don't shadow an existing standard config with an empty new one.
-  if (!fs.existsSync(standard)) return [redirected];
-  return fs.existsSync(redirected) ? [redirected, standard] : [standard];
+  return claudeProfiles(platform, base).targets;
 }
 
-function mcpClients(platform = process.platform) {
-  const base = platform === 'win32' ? process.env.APPDATA || path.join(user, 'AppData', 'Roaming')
-    : platform === 'darwin' ? path.join(user, 'Library', 'Application Support')
-      : process.env.XDG_CONFIG_HOME || path.join(user, '.config');
-  return [
-    ['Cursor', path.join(user, '.cursor/mcp.json')],
-    ...claudeDesktopFiles(platform, base).map(file => ['Claude Desktop', file]),
-    ['Windsurf', path.join(user, '.codeium/windsurf/mcp_config.json')],
-    ['Gemini CLI', path.join(user, '.gemini/settings.json')],
-    ['Grok Build', grokConfig],
-    ['Copilot CLI', path.join(user, '.copilot/mcp-config.json'), 'mcpServers', { type: 'local', tools: ['*'] }],
-    ['VS Code / Copilot', path.join(base, 'Code/User/mcp.json'), 'servers', { type: 'stdio' }],
-  ];
-}
 const grokBlock = /^# alektor begin\r?\n\[mcp_servers\.alektor\]\r?\ncommand = .*\r?\nargs = .*\r?\n# alektor end\r?\n?/m;
-function grokEntry() {
-  const entry = mcpEntry();
+function grokEntry(entry) {
   return '# alektor begin\n[mcp_servers.alektor]\ncommand = ' + JSON.stringify(entry.command)
     + '\nargs = ' + JSON.stringify(entry.args) + '\n# alektor end\n';
 }
@@ -179,10 +114,7 @@ const ownMcp = entry => Array.isArray(entry?.args) && typeof entry.args[0] === '
 
 // Only probe our own fixed command and arguments. Never execute arbitrary
 // commands or adopt environment settings from an existing client config.
-function verifyDesktopMcp(file) {
-  const entry = json(file).mcpServers?.alektor;
-  if (!ownMcp(entry) || entry.args.length !== 2 || typeof entry.command !== 'string'
-      || fwd(entry.command) !== fwd(process.execPath)) return false;
+function probe(args) {
   const messages = [
     { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
       protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'alektor-check', version: '1' },
@@ -190,128 +122,258 @@ function verifyDesktopMcp(file) {
     { jsonrpc: '2.0', method: 'notifications/initialized' },
     { jsonrpc: '2.0', id: 2, method: 'tools/list' },
   ];
-  const probe = spawnSync(process.execPath, [script, 'mcp'], {
+  const result = spawnSync(process.execPath, args, {
     input: messages.map(m => JSON.stringify(m) + '\n').join(''),
     encoding: 'utf8', windowsHide: true, timeout: 5000,
   });
-  if (probe.status !== 0) return false;
-  const replies = probe.stdout.trim().split('\n').map(line => JSON.parse(line));
+  if (result.status !== 0) return false;
+  const replies = result.stdout.trim().split('\n').map(line => JSON.parse(line));
   return replies.some(r => r.id === 1 && r.result?.serverInfo?.name === 'alektor')
     && replies.some(r => r.id === 2 && r.result?.tools?.some(tool => tool.name === 'notify_user'));
 }
-function addMcp(file, key = 'mcpServers', extra) {
-  if (file === grokConfig) {
-    const raw = read(file).replace(grokBlock, '');
-    if (/^\s*\[mcp_servers\.alektor\]/m.test(raw)) throw new Error('Existing Grok alektor entry kept');
-    return save(file, raw + (raw && !raw.endsWith('\n') ? '\n' : '') + grokEntry());
-  }
-  const data = json(file);
-  data[key] ??= {};
-  if (Array.isArray(data[key]) || typeof data[key] !== 'object') throw new Error('Invalid ' + key + ' in ' + file);
-  if (data[key].alektor && !ownMcp(data[key].alektor)) throw new Error('Existing alektor entry kept in ' + file);
-  data[key].alektor = { ...data[key].alektor, ...mcpEntry(), ...extra };
-  save(file, stringify(data));
+const desktopEntry = { command: process.execPath, args: [script, 'mcp'] };
+function entryFor({ name, file, extra }) {
+  if (name === desktop) return desktopEntry;
+  const entry = mcpEntry();
+  entry.args.push('--agent=' + clientId(file));
+  return { ...entry, ...extra };
 }
 
-function setup(target, platform = process.platform) {
-  function step(label, fn) {
-    try { console.log('✔ ' + label + (fn() || '')); }
-    catch (e) { console.error('✘ ' + label + ': ' + e.message); process.exitCode = 1; }
+function mcpPlan(client, enabled = true) {
+  const { name, file, key = 'mcpServers', jsonc } = client;
+  const before = fs.existsSync(file) ? read(file) : null;
+  const expected = entryFor(client);
+  if (key === 'toml') {
+    const raw = before ?? '';
+    if (raw.includes(grokEntry(expected))) return;
+    const clean = raw.replace(grokBlock, '');
+    if (/^\s*\[mcp_servers\.alektor\]/m.test(clean)) throw new Error('Existing Grok alektor entry kept');
+    return () => save(file, clean + (clean && !clean.endsWith('\n') ? '\n' : '') + grokEntry(expected), before);
   }
-  for (const [name, file, kind, events] of hookAgents) {
-    if (target !== 'all' && target !== kind.replace('-hook', '')) continue;
-    if (target === 'all' && kind === 'gemini' && !fs.existsSync(path.dirname(file)) && !onPath(name)) continue;
-    step(name + ' hooks ' + file, () => {
-      addHooks(file, kind, events);
-      if (kind === 'codex-hook') return setupCodex();
-    });
-  }
-  for (const [name, file, key, extra] of mcpClients(platform)) {
-    const desktop = name === 'Claude Desktop';
-    if (target !== 'all' && target !== 'mcp' && !(desktop && ['chat', 'claude'].includes(target))) continue;
-    // A fresh Windows/macOS install may have no settings directory yet.
-    if (!(desktop && ['win32', 'darwin'].includes(platform)) && !fs.existsSync(path.dirname(file)) && !onPath(name)) continue;
-    step(name + ' MCP ' + file, () => {
-      if (!desktop) return addMcp(file, key, extra);
-      addMcp(file, key, { command: process.execPath, args: [script, 'mcp'] });
-      if (!verifyDesktopMcp(file)) throw new Error('Alektor did not advertise notify_user over stdio');
-      return ' (notify_user verified)';
-    });
-  }
+  const text = before ?? '{}';
+  const data = parse(text, file, jsonc).data;
+  const current = data[key]?.alektor;
+  if (current !== undefined && !ownMcp(current)) throw new Error('Existing alektor entry kept in ' + file);
+  const desired = enabled ? { ...current, ...expected } : undefined;
+  let updated = patch(text, file, [key, 'alektor'], desired, jsonc);
+  if (JSON.stringify(current) === JSON.stringify(desired)) return;
+  // Older clients expect BOM-free JSON. Their original backup keeps the BOM.
+  if (name === desktop && !/[\\/]Claude-Data[\\/]/i.test(file)) updated = updated.replace(/^\uFEFF/, '');
+  parse(updated, file, jsonc);
+  return () => save(file, updated, before, name === desktop);
 }
 
-// A first-run CLI can be on PATH before it has created its settings folder.
-const binaries = { 'Claude Code': 'claude', 'OpenAI Codex': 'codex', 'Gemini CLI': 'gemini', Cursor: 'cursor',
-  Windsurf: 'windsurf', 'Grok Build': 'grok', 'Copilot CLI': 'copilot', 'VS Code / Copilot': 'code' };
-function onPath(name) {
-  if (!binaries[name]) return false;
-  const extensions = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
-  return (process.env.PATH || '').split(path.delimiter).some(dir => extensions.some(ext => {
+function desktopFiles(platform, enabled) {
+  const files = claudeDesktopFiles(platform);
+  if (enabled) return files;
+  // A v2.1 install may also have an Alektor entry in the older MSIX store.
+  for (const file of claudeProfiles(platform).all) {
+    if (!files.includes(file) && fs.existsSync(file) && ownMcp(json(file).mcpServers?.alektor)) files.push(file);
+  }
+  return files.filter(fs.existsSync);
+}
+
+function updateDesktop(platform, enabled, { host = controller, silent = false, repair = false } = {}) {
+  const plans = () => desktopFiles(platform, enabled).map(file => mcpPlan({ name: desktop, file }, enabled)).filter(Boolean);
+  const result = synchronize({
+    host, silent, reload: repair && enabled, plan: plans,
+    verify: () => !plans().length && (!enabled || probe(desktopEntry.args)),
+  });
+  const files = desktopFiles(platform, enabled);
+  if (repair && host && !silent) host.message(result === 'retried'
+    ? 'Η ρύθμιση του Claude αποθηκεύτηκε με τη δεύτερη προσπάθεια.'
+    : enabled ? 'Η ρύθμιση του Claude αποθηκεύτηκε και το notify_user ελέγχθηκε τοπικά.' : 'Οι συνομιλίες είναι ανενεργές.');
+  return { files, result };
+}
+
+const enabled = channel => !['off', 'off-' + channel].some(f => fs.existsSync(path.join(home, f)));
+function switchChannel(enabled, channel, platform = process.platform, host = controller) {
+  if ((!channel || channel === 'chat') && discover(platform).hasDesktop) {
+    if (enabled && !fs.existsSync(script)) installSelf();
     try {
-      const file = path.join(dir, binaries[name] + ext);
-      fs.accessSync(file, fs.constants.X_OK);
-      return fs.statSync(file).isFile();
-    } catch { return false; }
-  }));
+      const { result } = updateDesktop(platform, enabled, { host });
+      if (result === 'retried') host?.message('Η ρύθμιση του Claude αποθηκεύτηκε με τη δεύτερη προσπάθεια.');
+    } catch (e) {
+      host?.message('Δεν ολοκληρώθηκε η αλλαγή στο Claude Desktop.\n' + e.message);
+      throw e;
+    }
+  }
+  setEnabled(enabled, channel);
 }
+
+function hooksOk({ file, events, kind }) {
+  const data = json(file);
+  if (data.disableAllHooks) return false;
+  return events.every(event => data.hooks?.[event]?.some(g => g.hooks?.some(h => h.command === hookCommand(kind))));
+}
+
+function setup(target, platform = process.platform, options = {}) {
+  const { automatic, silent, host = platform === 'win32' ? controller : null } = options;
+  const { hooks, clients, hasDesktop } = discover(platform);
+  const rows = [];
+  function step(label, row, fn) {
+    try {
+      const message = fn();
+      rows.push(row);
+      if (!silent) console.log('✔ ' + label + (message || ''));
+    } catch (e) {
+      row.state = 'failed';
+      if (row.name === desktop) {
+        row.message = /^[Α-Ω]/.test(e.message) ? e.message : 'Το Claude έχει μη έγκυρες ή ασύμβατες ρυθμίσεις.';
+        if (!automatic && !silent) host?.message(row.message);
+      }
+      rows.push(row);
+      if (!silent) console.error('✘ ' + label + ': ' + e.message);
+      if (!automatic) process.exitCode = 1;
+    }
+  }
+  function ensure(apply, check) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const result = apply();
+        if (check()) return result;
+      } catch (e) {
+        if (attempt || !['EBUSY', 'EPERM', 'EAGAIN'].includes(e.code)) throw e;
+      }
+    }
+    throw new Error('Configuration verification failed after retry');
+  }
+  for (const hook of hooks) {
+    const { name, file, kind, events, found } = hook;
+    if (target !== 'all' && target !== kind.replace('-hook', '')) continue;
+    if (!found && (automatic || (target === 'all' && kind === 'gemini'))) continue;
+    const row = { name, file, id: kind, state: enabled('code') ? 'ready' : 'off' };
+    step(name + ' hooks ' + file, row, () => {
+      if (json(file).disableAllHooks) throw new Error('Hooks disabled by host');
+      ensure(() => addHooks(file, kind, events), () => hooksOk(hook));
+      if (name === codex) {
+        const codexConfig = codexSettings(file);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const kept = setupCodex(codexConfig);
+          if (kept) {
+            rows.push({ name, file: codexConfig, state: 'failed' });
+            return kept;
+          }
+          if (read(codexConfig).includes(codexLine)) {
+            rows.push({ name, file: codexConfig, id: 'codex', state: row.state });
+            return;
+          }
+        }
+        throw new Error('Codex notify did not persist');
+      }
+    });
+  }
+  const chat = enabled('chat');
+  if (['all', 'mcp', 'chat', 'claude'].includes(target)
+      && (hasDesktop || (!automatic && ['win32', 'darwin'].includes(platform)))) {
+    const row = { name: desktop, id: 'desktop', state: chat ? 'ready' : 'off' };
+    step(desktop + ' MCP', row, () => {
+      const { files, result } = updateDesktop(platform, chat, { silent, host, repair: target === 'chat' });
+      row.file = files[0];
+      if (result === 'pending') row.state = 'pending';
+      if (result === 'retried') row.retried = true;
+      return ' ' + files.join(', ') + (row.state === 'ready' ? ' (notify_user verified)' : ' (' + row.state + ')');
+    });
+  }
+  if (target === 'all' || target === 'mcp') {
+    for (const client of clients) {
+      const { name, file } = client;
+      const row = { name, file, id: clientId(file), state: chat ? 'ready' : 'off' };
+      step(name + ' MCP ' + file, row, () => {
+        ensure(() => mcpPlan(client)?.(), () => !mcpPlan(client) && probe(entryFor(client).args));
+        return ' (notify_user verified)';
+      });
+    }
+  }
+  if (automatic) saveReport(rows, silent);
+  return rows;
+}
+
+function claudeDiagnostics(platform = process.platform, host = controller) {
+  const { targets, all } = claudeProfiles(platform);
+  let status = 'not checked on this platform';
+  try { if (host) status = host.running() ? 'running' : 'stopped'; } catch { status = 'unknown'; }
+  const lines = ['Claude.exe — ' + status];
+  for (const file of all) {
+    let details = 'absent';
+    if (fs.existsSync(file)) {
+      try {
+        const entry = json(file).mcpServers?.alektor;
+        details = 'exists, alektor ' + (entry === undefined ? 'absent' : ownMcp(entry) ? 'present' : 'conflict');
+      } catch { details = 'exists, invalid JSON'; }
+    }
+    lines.push((targets.includes(file) ? 'Primary' : 'Other') + ' · ' + file + ' — ' + details);
+  }
+  return lines;
+}
+
 function detectAgents(platform = process.platform) {
+  const { hooks, clients, profiles, hasDesktop } = discover(platform);
   const agents = new Map();
-  function inspect(name, file, label, check) {
-    if (!fs.existsSync(path.dirname(file)) && !onPath(name)) return;
+  function inspect(name, file, label, check, id) {
     if (!agents.has(name)) agents.set(name, []);
     let status;
     try { status = check() && assets.every(f => fs.existsSync(path.join(home, f))) ? 'installed' : 'missing'; }
     catch { status = 'invalid config'; }
-    agents.get(name).push(label + ' ' + status);
+    const seen = status === 'installed' && id && observed(id, file);
+    agents.get(name).push(label + ' ' + status + (seen ? ' (host contact observed)' : '') + ' · ' + file);
   }
-  for (const [name, file, kind, events] of hookAgents) {
-    inspect(name, file, 'hooks', () => {
-      const data = json(file);
-      if (data.disableAllHooks) return false;
-      return events.every(event => data.hooks?.[event]?.some(g => g.hooks?.some(h => h.command === hookCommand(kind))));
-    });
-    if (kind === 'codex-hook') inspect(name, codexConfig, 'notify', () => read(codexConfig).includes(codexLine));
-  }
-  for (const [name, file, key = 'mcpServers'] of mcpClients(platform)) {
-    if (name === 'Claude Desktop') {
-      inspect(name, file, 'MCP', () => verifyDesktopMcp(file));
-      if (agents.has(name)) agents.get(name).push(file);
-    } else {
-      inspect(name, file, 'MCP', () => file === grokConfig ? read(file).includes(grokEntry()) : ownMcp(json(file)[key]?.alektor));
+  for (const hook of hooks.filter(h => h.found)) {
+    const { name, file, kind } = hook;
+    inspect(name, file, 'hooks', () => hooksOk(hook), kind);
+    if (name === codex) {
+      const settings = codexSettings(file);
+      inspect(name, settings, 'notify', () => read(settings).includes(codexLine), 'codex');
     }
+  }
+  if (hasDesktop) for (const file of profiles.targets) clients.push({ name: desktop, file });
+  for (const client of clients) {
+    const { name, file } = client;
+    inspect(name, file, 'MCP', () => !mcpPlan(client) && probe(entryFor(client).args), name === desktop ? 'desktop' : clientId(file));
   }
   return agents;
 }
 
 function uninstall(platform = process.platform) {
-  const clients = mcpClients(platform);
-  const files = new Set([codexConfig, ...hookAgents.map(a => a[1]), ...clients.map(c => c[1])]);
+  const { hooks, clients, profiles } = discover(platform);
+  for (const file of profiles.all) clients.push({ name: desktop, file, key: 'mcpServers' });
+  const configs = new Set(hooks.filter(h => h.name === codex).map(h => codexSettings(h.file)));
+  const files = new Set([...configs, ...hooks.map(a => a.file), ...clients.map(c => c.file)]);
   const removed = [];
   for (const file of files) {
     if (!fs.existsSync(file)) continue;
     try {
+      const client = clients.find(c => c.file === file);
       const state = json(record(file));
       const raw = read(file);
-      const backup = file + '.alektor-backup';
-      if (state.installed === digest(raw) && !state.edited && state.created) {
+      const backup = state.private ? record(file).replace(/\.json$/, '-' + state.original + '.json') : file + '.alektor-backup';
+      const unchanged = state.installed === digest(raw) && !state.edited;
+      if (client?.name === desktop) {
+        parse(raw, file);
+        if (!state.installed && !ownMcp(json(file).mcpServers?.alektor)) continue;
+        snapshot(file, raw);
+      }
+      if (unchanged && state.created) {
         fs.unlinkSync(file);
-      } else if (state.installed === digest(raw) && !state.edited && state.original === digest(read(backup)) && fs.existsSync(backup)) {
-        fs.copyFileSync(backup, file);
+      } else if (unchanged && fs.existsSync(backup) && state.original === digest(read(backup))) {
+        atomic(file, read(backup), raw);
       } else {
-        let cleaned;
-        if (file === codexConfig) cleaned = raw.replace(ownNotify, '');
-        else if (file === grokConfig) cleaned = raw.replace(grokBlock, '');
+        let cleaned = raw;
+        if (configs.has(file)) cleaned = raw.replace(ownNotify, '');
+        else if (client?.key === 'toml') cleaned = raw.replace(grokBlock, '');
         else {
-          const data = json(file);
-          const before = stringify(data);
-          if (hookAgents.some(a => a[1] === file)) stripHooks(data.hooks);
-          const key = clients.find(c => c[1] === file)?.[2] || 'mcpServers';
-          if (ownMcp(data[key]?.alektor)) delete data[key].alektor;
-          cleaned = stringify(data);
-          if (cleaned === before) continue;
+          const data = parse(raw, file, client?.jsonc).data;
+          if (hooks.some(a => a.file === file)) {
+            const before = JSON.stringify(data.hooks);
+            stripHooks(data.hooks);
+            if (before !== JSON.stringify(data.hooks)) cleaned = patch(cleaned, file, ['hooks'], data.hooks);
+          }
+          if (client && ownMcp(data[client.key]?.alektor)) {
+            cleaned = patch(cleaned, file, [client.key, 'alektor'], undefined, client.jsonc);
+            parse(cleaned, file, client.jsonc);
+          }
         }
-        if (cleaned === raw) continue;
-        fs.writeFileSync(file, cleaned);
+        if (cleaned !== raw) atomic(file, cleaned, raw);
       }
       fs.rmSync(record(file), { force: true });
       removed.push(file);
@@ -326,8 +388,9 @@ function removeInstalledFiles() {
   const mac = path.join(user, 'Desktop', 'Alektor Uninstall.command');
   const uninstaller = path.join(home, 'uninstall.command');
   if (fs.existsSync(uninstaller) && read(mac) === read(uninstaller)) fs.unlinkSync(mac);
-  for (const file of [...assets, 'uninstall.command']) fs.rmSync(path.join(home, file), { force: true });
+  for (const file of [...assets, 'uninstall.command', 'agents.json', 'installer-report.json']) fs.rmSync(path.join(home, file), { force: true });
   if (process.execPath === path.join(home, 'node')) fs.unlinkSync(process.execPath);
 }
 
-module.exports = { removeInstalledFiles, installSelf, setup, mcpEntry, detectAgents, projectHooks, uninstall, assets };
+module.exports = { removeInstalledFiles, installSelf, setup, mcpEntry, detectAgents, projectHooks, uninstall, assets,
+  switchChannel, claudeDiagnostics, claudeDesktopFiles, updateDesktop };

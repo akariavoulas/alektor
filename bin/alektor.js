@@ -15,12 +15,13 @@
 const fs = require('fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { home: HOME_DIR, TEXTS, t, disabled, setEnabled, target, alertBody, sendPush,
+const { home: HOME_DIR, TEXTS, t, disabled, target, alertBody, sendPush,
   pushSeries, repeatCount, claudeEvent, reportFailure, cloudHook } = require('./alerts.cjs');
-const { removeInstalledFiles, installSelf, setup, mcpEntry, detectAgents, projectHooks, uninstall } = require('./integrations');
+const { observe, summary } = require('./connections');
+const { removeInstalledFiles, installSelf, setup, switchChannel, claudeDiagnostics, mcpEntry, detectAgents, projectHooks, uninstall } = require('./integrations');
 const { playSound, desktopPopup, desktopInstall, activate } = require('./desktop');
 const crypto = require('node:crypto');
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 
 // ---------------------------------------------------------------- config
@@ -139,6 +140,7 @@ async function hook(kind, raw) {
   if (disabled('code') || loadConfig().mode === 'off') return;
   let input;
   try { input = JSON.parse((kind === 'codex' ? raw : await readStdin()) || '{}'); } catch { return; }
+  if (['claude', 'codex', 'codex-hook', 'gemini'].includes(kind)) observe(kind);
   let p;
   if (kind === 'claude') {
     p = claudeEvent(input, loadConfig());
@@ -176,17 +178,18 @@ function showResult(r) {
   if (r.push && !r.push.ok) process.exitCode = 1;
 }
 
-async function doctor() {
+async function doctor(noTest) {
   const agents = detectAgents();
   const enabled = channel => !disabled(channel) && loadConfig().mode !== 'off';
   console.log('Alektor · Chat ' + (enabled('chat') ? 'ON' : 'OFF') + ' · Code ' + (enabled('code') ? 'ON' : 'OFF'));
+  for (const line of claudeDiagnostics()) console.log(line);
   const log = path.join(HOME_DIR, 'last-error.txt');
   if (fs.existsSync(log)) console.log('Last background error: ' + fs.readFileSync(log, 'utf8').trim());
   if (!agents.size) console.log('No supported agent configuration directories found.');
   for (const [name, checks] of agents) {
     console.log(name + ' — ' + checks.join(', '));
     const channel = checks.some(item => item.startsWith('hooks ')) ? 'code' : 'chat';
-    if (enabled(channel)) showResult(await notify({ channel, event: 'info', title: 'Alektor · ' + name, message: 'Test / Δοκιμή' }));
+    if (!noTest && enabled(channel)) showResult(await notify({ channel, event: 'info', title: 'Alektor · ' + name, message: 'Test / Δοκιμή' }));
   }
 }
 
@@ -215,8 +218,8 @@ const MCP_TOOL = {
   annotations: { title: 'Notify user', readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 };
 
-function runMcp() {
-  let buffer = '', client = '';
+function runMcp(agent) {
+  let buffer = '', client = '', initialized = false;
   const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
@@ -251,8 +254,19 @@ function runMcp() {
           },
         });
       }
+      if (method === 'notifications/initialized') {
+        initialized = !!client;
+        return;
+      }
       if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} });
-      if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: [MCP_TOOL] } });
+      if (method === 'tools/list') {
+        // A self-test is never evidence that a host loaded the tool.
+        if (initialized && client !== 'alektor-check') {
+          if (/^[0-9a-f]{24}$/.test(agent)) observe(agent);
+          else if (/^claude([ -](ai|desktop|for desktop))?$/.test(client)) observe('desktop');
+        }
+        return send({ jsonrpc: '2.0', id, result: { tools: [MCP_TOOL] } });
+      }
       if (method === 'tools/call') {
         const name = params && params.name;
         if (name !== 'notify_user') {
@@ -299,7 +313,7 @@ Usage:
   alektor setup [chat|claude|codex|gemini|mcp|all]  Install + hook into your agents (default: all)
   alektor uninstall                  Remove Alektor hooks, MCP entries and shortcuts
   alektor project-hooks [--test]     Write cloud Claude hooks here or test HTTPS delivery
-  alektor doctor                     Inspect local integrations and test each agent
+  alektor doctor [--no-test]         Inspect integrations, optionally skip delivery tests
   alektor on|off [chat|code]         Switch MCP, hooks or both (no argument)
   alektor desktop-install            Install tray / desktop shortcuts
   alektor test                       Send a test alert (beeps + phone)
@@ -366,11 +380,8 @@ async function main() {
       const cfg = ensureConfig();
       const script = installSelf();
       console.log(`✔ alektor installed at ${script}`);
-      setup(target);
-      if (target === 'chat') {
-        console.log('Fully quit and reopen Claude Desktop to reload the MCP server.');
-        return;
-      }
+      setup(target, process.platform, { automatic: !!flags.installer });
+      if (target === 'chat' || flags.installer) return;
       console.log('Other agents with MCP can use this configuration:');
       console.log(mcpSnippet());
       console.log('...or let it run the command:  alektor notify --event approval "I need your OK"');
@@ -379,10 +390,18 @@ async function main() {
       console.log('Then run: alektor test');
       return;
     }
+    case '_summary':
+      console.log(summary());
+      return;
+    case '_recheck':
+      if (fs.existsSync(path.join(HOME_DIR, 'desktop-installed'))) {
+        setup('all', process.platform, { automatic: true, silent: true });
+      }
+      return;
     case 'on':
     case 'off':
       if (rest.length > 1 || Object.keys(flags).length) throw new Error('Usage: alektor on|off [chat|code]');
-      setEnabled(cmd === 'on', rest[0]);
+      switchChannel(cmd === 'on', rest[0]);
       console.log('Alektor ' + (rest[0] ? rest[0] + ' ' : '') + cmd.toUpperCase());
       return;
     case 'project-hooks':
@@ -393,7 +412,7 @@ async function main() {
       console.log('In the cloud run node .claude/alektor.cjs --test to check delivery.');
       return;
     case 'doctor':
-      return doctor();
+      return doctor(flags['no-test']);
     case 'desktop-install':
       ensureConfig();
       installSelf();
@@ -458,7 +477,7 @@ async function main() {
       return;
     }
     case 'mcp':
-      runMcp();
+      runMcp(flags.agent);
       return;
     case 'mcp-config':
       installSelf();
@@ -471,8 +490,16 @@ async function main() {
   }
 }
 
+async function run() {
+  const cmd = process.argv[2];
+  if (!['setup', 'uninstall', 'on', 'off', '_recheck'].includes(cmd)) return main();
+  const unlock = require('./settings').lockSettings(cmd === '_recheck');
+  if (!unlock) return;
+  try { await main(); } finally { unlock(); }
+}
+
 if (require.main === module) {
-  main().catch((e) => {
+  run().catch((e) => {
     // never break the agent: hooks must not fail loudly
     console.error('alektor:', e && e.message ? e.message : e);
     process.exitCode = process.argv[2] === 'hook' ? 0 : 1;
