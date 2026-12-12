@@ -45,13 +45,21 @@ function buildBeepWav(beeps, freq, volume) {
 }
 
 function run(command, args, opts = {}) {
-  const { trace, ...options } = opts;
+  const { trace, timeout = 20000, ...options } = opts;
   return new Promise(resolve => {
-    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 20000, ...options });
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, ...options });
+    // Node 18's spawn timeout survives ENOENT because no exit event fires.
+    // Own the timer and release it on spawn errors as well as normal close.
+    const timer = timeout > 0 ? setTimeout(() => child.kill(), timeout).unref() : null;
     let output = '';
     child.stdout.on('data', chunk => output += chunk);
-    child.on('error', e => { trace?.('spawn error ' + e.code); resolve(null); });
-    child.on('close', (code, signal) => {
+    child.once('error', e => {
+      clearTimeout(timer);
+      trace?.('spawn error ' + e.code);
+      resolve(null);
+    });
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
       if (code !== 0) trace?.('worker failed ' + (signal || code));
       resolve(code === 0 ? output.trim() : null);
     });
@@ -105,10 +113,13 @@ function desktopPopup(title, message, target, channel, deliveryId) {
 
 function saveActivation(target) {
   fs.mkdirSync(pending, { recursive: true, mode: 0o700 });
+  // Keep Windows reminders actionable throughout the shell's retention
+  // period. Open cards also hold a read handle until dismissal.
+  const retention = process.platform === 'win32' ? 7 : 1;
   for (const f of fs.readdirSync(pending)) {
     if (!/^[a-f0-9]{32}$/.test(f)) continue;
     const file = path.join(pending, f);
-    try { if (Date.now() - fs.statSync(file).mtimeMs > 86400000) fs.unlinkSync(file); } catch {}
+    try { if (Date.now() - fs.statSync(file).mtimeMs > retention * 86400000) fs.unlinkSync(file); } catch {}
   }
   const id = crypto.randomBytes(16).toString('hex');
   fs.writeFileSync(path.join(pending, id), JSON.stringify(target), { mode: 0o600 });
@@ -134,14 +145,33 @@ function macApp(app) {
   return ({ Code: 'Visual Studio Code', iTerm2: 'iTerm', WindowsTerminal: 'Terminal' })[app] || app;
 }
 
+// A web fallback is never an instruction to open a second window after
+// successfully focusing the agent. Only pass known local routes to the OS.
+function desktopRoute(target) {
+  const link = safeLink(target.desktopUrl);
+  const native = link && !link.startsWith('https:') ? link : undefined;
+  let browser = [target.url, link, target.homeUrl].map(safeLink).find(url => url?.startsWith('https:'));
+  if (!browser && native?.startsWith('claude://')) {
+    if (native.startsWith('claude://code')) browser = native.replace('claude://', 'https://claude.ai/');
+    else browser = native === 'claude://' ? 'https://claude.ai/recents' : native.replace('claude:', 'https:');
+  }
+  return { native, browser };
+}
+
+const linuxApps = new Map([
+  ['Claude', ['claude', 'claude-desktop']], ['Codex', ['codex', 'com.openai.Codex']],
+  ['Code', ['code', 'com.visualstudio.code']], ['Code - Insiders', ['code-insiders']],
+  ['Cursor', ['cursor']], ['Windsurf', ['windsurf']], ['Zed', ['dev.zed.Zed', 'zed']],
+  ['Antigravity', ['antigravity']], ['Kiro', ['kiro']], ['LM Studio', ['lm-studio']],
+]);
+
 async function focus(target) {
-  const url = safeLink(target.desktopUrl);
-  const homeUrl = safeLink(target.homeUrl)?.startsWith('https:') ? safeLink(target.homeUrl) : undefined;
+  const { native, browser } = desktopRoute(target);
   const { pid, windowTitle, app } = target;
   if (process.platform === 'win32') {
     await run(windowsShell(), powershell('toast', 'Focus'), {
       trace: step => logStep('activation ' + step, target.deliveryId),
-      env: { ...process.env, ALEKTOR_DELIVERY_ID: target.deliveryId || '-', ALEKTOR_ACTIVATE: JSON.stringify({ ...target, desktopUrl: url, homeUrl }) },
+      env: { ...process.env, ALEKTOR_DELIVERY_ID: target.deliveryId || '-', ALEKTOR_ACTIVATE: JSON.stringify({ ...target, desktopUrl: native, browserUrl: browser }) },
     });
   } else if (process.platform === 'darwin') {
     // All dynamic strings are argv, never AppleScript source.
@@ -168,8 +198,10 @@ async function focus(target) {
     end run`;
     const focused = await run('osascript', ['-e', source, '--', String(pid || 0), macApp(app), windowTitle || '']);
     if (focused === 'active' || (target.projectLink && focused === 'project')) return;
-    if (url && await run('open', [url]) !== null) return;
-    if (focused === null && await run('open', ['-a', macApp(app)]) === null && homeUrl) await run('open', [homeUrl]);
+    if (native && await run('open', [native]) !== null) return;
+    if (focused === 'raised' || focused === 'project') return;
+    if (app && await run('open', ['-a', macApp(app)]) !== null) return;
+    if (browser) await run('open', [browser]);
   } else {
     const list = await run('wmctrl', ['-lpx']);
     const rows = list?.split('\n').map(line => line.trim().split(/\s+/)) || [];
@@ -186,8 +218,23 @@ async function focus(target) {
       raised = await run('wmctrl', ['-ia', row[0]]) !== null;
       if (raised && target.projectLink && matchesTitle(row)) return;
     }
-    if (url && await run('xdg-open', [url]) !== null) return;
-    if (!raised && homeUrl) await run('xdg-open', [homeUrl]);
+    if (native) {
+      const scheme = native.split(':')[0];
+      const handler = await run('xdg-mime', ['query', 'default', 'x-scheme-handler/' + scheme]);
+      if (handler && await run('xdg-open', [native]) !== null) return;
+    }
+    if (raised) return;
+    const folders = [process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'),
+      ...(process.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':')];
+    for (const id of linuxApps.get(app) || []) {
+      if (await run('gtk-launch', [id]) !== null) return;
+      const file = folders.map(dir => path.join(dir, 'applications', id + '.desktop')).find(fs.existsSync);
+      if (file) {
+        await run('gio', ['launch', file]);
+        return;
+      }
+    }
+    if (browser) await run('xdg-open', [browser]);
   }
 }
 
@@ -290,4 +337,4 @@ if (require.main === module) {
   process.stdin.on('end', () => showPopup(JSON.parse(data)).catch(() => reportFailure('Desktop notification failed.')));
 }
 
-module.exports = { windowsPopup, playSound, buildBeepWav, desktopPopup, desktopInstall, activate, focus, saveActivation, showPopup, shortcut };
+module.exports = { desktopRoute, windowsPopup, playSound, buildBeepWav, desktopPopup, desktopInstall, activate, focus, saveActivation, showPopup, shortcut };

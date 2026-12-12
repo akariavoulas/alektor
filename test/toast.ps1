@@ -32,10 +32,15 @@ function Set-AlektorForeground($Handle) {
     if ($Handle -eq $script:Active) { return 'active' }
     return 'raised'
 }
-function Start-Process($FilePath) { $script:Links += $FilePath }
+function Write-AlektorLog {}
+function Start-Process($FilePath, $ArgumentList) { $script:Links += $FilePath; $script:ArgsSeen = $ArgumentList }
+function Test-AlektorProtocol($Uri) { return $script:Registered }
+function Find-AlektorApp($Name) { return $script:Installed }
+function Test-AlektorForeground($Handle) { return $Handle -eq $script:Active }
+$script:Registered = $true
 $script:Links = @()
 $script:Active = 55
-$Target = @{ app = 'Code'; windowTitle = 'Project'; desktopUrl = 'https://example.org/session' }
+$Target = @{ app = 'Code'; windowTitle = 'Project'; desktopUrl = 'vscode://file/home/Project'; browserUrl = 'https://example.org/session' }
 Open-AlektorTarget $Target
 if ($script:Last -ne 55 -or $script:Links.Count) { throw 'Active source must dismiss' }
 $Target.pid = 4
@@ -51,6 +56,17 @@ $Target.started = '0'
 $Target.projectLink = $true
 Open-AlektorTarget $Target
 if ($script:Last -ne 55 -or $script:Links.Count -ne 2) { throw 'Reused process or duplicate project' }
-Open-AlektorTarget @{app='Claude';homeUrl='https://claude.ai/'}
-if ($script:Links[-1] -ne 'https://claude.ai/') { throw 'Missing app fallback' }
+$Chat = @{ app='Claude';desktopUrl='claude://claude.ai/chat/test';browserUrl='https://claude.ai/chat/test' }
+Open-AlektorTarget $Chat
+if ($script:Links[-1] -ne $Chat.desktopUrl) { throw 'Installed Claude must use the app route' }
+$script:Registered = $false
+$script:Installed = 'shell:AppsFolder\Claude_test!App'
+Open-AlektorTarget $Chat
+if ($script:Links[-1] -ne 'explorer.exe' -or $script:ArgsSeen -notlike '*Claude_test!App*') { throw 'Missing MSIX launch' }
+$script:Installed = $null
+Open-AlektorTarget $Chat
+if ($script:Links[-1] -ne $Chat.browserUrl) { throw 'Missing browser fallback when absent' }
+$count = $script:Links.Count
+Open-AlektorTarget @{ app='Code';browserUrl='https://code.visualstudio.com/' }
+if ($script:Links.Count -ne $count) { throw 'Focused editor also opened browser' }
 'Windows routing passed'

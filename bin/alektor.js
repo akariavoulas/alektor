@@ -21,7 +21,7 @@ const { registeredName, observe, summary } = require('./connections');
 const { removeInstalledFiles, installSelf, setup, switchChannel, claudeDiagnostics, mcpEntry, detectAgents, projectHooks, uninstall } = require('./integrations');
 const { playSound, desktopPopup, desktopInstall, activate } = require('./desktop');
 const crypto = require('node:crypto');
-const VERSION = '2.4.0';
+const VERSION = '2.5.0';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 
 // ---------------------------------------------------------------- config
@@ -224,7 +224,8 @@ const MCP_TOOL = {
       },
       message: { type: 'string', description: 'Short message for the user (one sentence).' },
       title: { type: 'string', description: 'Optional short title.' },
-      url: { type: 'string', description: 'Exact HTTPS link to this chat, task or session when known. Omit otherwise.' },
+      url: { type: 'string', description: 'Exact HTTPS link to this chat, task or session, or a Claude Code app link when known. Omit otherwise.' },
+      conversation_id: { type: 'string', description: 'Claude Desktop conversation ID, only when supplied by the host.' },
       home_url: { type: 'string', description: 'Optional official HTTPS home of the source app if no session link is available.' },
     },
     required: ['event', 'message'],

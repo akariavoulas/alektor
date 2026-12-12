@@ -1,4 +1,5 @@
 'use strict';
+const { workerEnv, removeHome, closeServer } = require('./workers.cjs');
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -16,10 +17,17 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function profile(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'Alektor 2.1 '));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const shutdown = {};
+  t.after(async () => {
+    try { await shutdown.mcp?.(); }
+    finally {
+      try { await removeHome(home); }
+      finally { await shutdown.receiver?.(); }
+    }
+  });
   const file = name => path.join(home, name);
   const env = {
-    ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: file('Local'), APPDATA: file('Roaming'),
+    ...process.env, ...workerEnv(home), HOME: home, USERPROFILE: home, LOCALAPPDATA: file('Local'), APPDATA: file('Roaming'),
     XDG_CONFIG_HOME: file('.config'), CODEX_HOME: file('.codex'), CLAUDE_CONFIG_DIR: file('.claude'),
     ALEKTOR_MODE: 'push', ALEKTOR_TOPIC: 'test-only', ALEKTOR_SERVER: 'http://127.0.0.1:1',
     ALEKTOR_REPEAT: '2', ALEKTOR_REPEAT_GAP: '1', ALEKTOR_MIN_SECONDS: '0',
@@ -37,7 +45,7 @@ function profile(t) {
     if (action === 'doctor') console.log(detectAgents(platform).get('Claude Desktop'));
     if (action === 'uninstall') uninstall(platform);
   `, platform, action], options);
-  return { file, env, run, simulate, options };
+  return { file, env, run, simulate, options, shutdown };
 }
 
 const name = 'claude_desktop_config.json';
@@ -122,7 +130,7 @@ test('registration refuses malformed settings or a name conflict and doctor does
   assert.match(simulate('darwin', 'doctor'), /missing/);
 });
 
-async function receiver(t, env) {
+async function receiver(shutdown, env) {
   const calls = [];
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -130,7 +138,7 @@ async function receiver(t, env) {
     req.on('end', () => { calls.push(JSON.parse(raw)); res.end('{}'); });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => { server.close(); server.closeAllConnections?.(); });
+  shutdown.receiver = () => closeServer(server);
   env.ALEKTOR_SERVER = 'http://127.0.0.1:' + server.address().port;
   return calls;
 }
@@ -141,18 +149,27 @@ async function until(condition) {
   assert.ok(condition(), String(condition));
 }
 
-function liveServer(t, config, env) {
+function liveServer(shutdown, config, env) {
   const { command, args } = JSON.parse(read(config)).mcpServers.alektor;
-  const child = spawn(command, args, { env });
-  t.after(() => child.kill());
-  const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const child = spawn(command, args, { env, stdio: ['pipe', 'pipe', 'ignore'], timeout: 25000 });
+  const closed = new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
+  const stream = readline.createInterface({ input: child.stdout });
+  const lines = stream[Symbol.asyncIterator]();
+  shutdown.mcp = async () => {
+    child.stdin.end();
+    const timer = setTimeout(() => child.kill(), 3000);
+    try { assert.equal(await closed, 0, 'MCP did not stop cleanly'); }
+    finally { clearTimeout(timer); stream.close(); }
+  };
   let id = 0;
   function write(method, params, id) {
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params, id }) + '\n');
   }
   async function rpc(method, params) {
     write(method, params, ++id);
-    const reply = JSON.parse((await lines.next()).value);
+    const line = await lines.next();
+    assert.ok(!line.done, 'MCP exited before replying');
+    const reply = JSON.parse(line.value);
     assert.equal(reply.id, id);
     assert.ok(!reply.error && !reply.result.isError);
     return reply.result;
@@ -165,11 +182,11 @@ function liveServer(t, config, env) {
 }
 
 test('a running MCP server sees live changes, approvals repeat and all hooks use Code', { timeout: 20000 }, async t => {
-  const { env, run, simulate, file, options } = profile(t);
-  const calls = await receiver(t, env);
+  const { env, run, simulate, file, options, shutdown } = profile(t);
+  const calls = await receiver(shutdown, env);
   mkdir(file(family));
   simulate('win32', 'setup');
-  const { rpc, write, call } = liveServer(t, file(msix), env);
+  const { rpc, write, call } = liveServer(shutdown, file(msix), env);
   const init = await rpc('initialize', { protocolVersion: '2025-06-18', clientInfo: { name: 'Claude Desktop' } });
   write('notifications/initialized');
   const [tool] = (await rpc('tools/list')).tools;
@@ -177,22 +194,26 @@ test('a running MCP server sees live changes, approvals repeat and all hooks use
   assert.match(tool.description, /END of every task.*BEFORE asking.*approval.*input.*short message.*URL/);
   assert.deepEqual(tool.inputSchema.properties.event.enum, ['done', 'approval']);
   assert.deepEqual(tool.inputSchema.required, ['event', 'message']);
-  function hook(kind) {
+  async function hook(kind) {
     const input = JSON.stringify({ hook_event_name: kind === 'gemini' ? 'AfterAgent' : 'Stop' });
-    execFileSync(process.execPath, [cli, 'hook', kind, '{}'], { ...options, input });
+    // Never block the event loop that runs the local HTTP receiver.
+    const child = spawn(process.execPath, [cli, 'hook', kind, '{}'], { ...options, stdio: ['pipe', 'ignore', 'ignore'] });
+    const status = new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
+    child.stdin.end(input);
+    assert.equal(await status, 0);
   }
   await call('done', 'initial chat');
-  hook('claude');
+  await hook('claude');
   await until(() => calls.length >= 2);
   assert.deepEqual(calls.map(c => c.priority), [4, 4]);
   run('off', 'chat');
   assert.match((await call('approval', 'silent')).content[0].text, /muted/);
-  for (const kind of ['claude', 'codex', 'codex-hook', 'gemini', 'generic']) hook(kind);
+  for (const kind of ['claude', 'codex', 'codex-hook', 'gemini', 'generic']) await hook(kind);
   await until(() => calls.length >= 7);
   assert.ok(calls.every(c => c.priority === 4));
   run('on', 'chat');
   run('off', 'code');
-  for (const kind of ['claude', 'codex', 'codex-hook', 'gemini', 'generic']) hook(kind);
+  for (const kind of ['claude', 'codex', 'codex-hook', 'gemini', 'generic']) await hook(kind);
   await call('approval', 'approve');
   await until(() => calls.length >= 9);
   assert.equal(calls.length, 9);
@@ -207,7 +228,7 @@ test('a running MCP server sees live changes, approvals repeat and all hooks use
   await pause(1250);
   assert.equal(calls.length, 10);
   assert.match((await call('done', 'silent')).content[0].text, /muted/);
-  hook('claude');
+  await hook('claude');
   await until(() => calls.length === 11);
 });
 
@@ -247,19 +268,19 @@ test('legacy global mute, saved switch settings, invalid input and desktop short
 });
 
 test('both channels use sound and push, silencing Chat stops sound and phone together', { skip: process.platform !== 'linux' }, async t => {
-  const { env, file, run, simulate, options } = profile(t);
-  const calls = await receiver(t, env);
+  const { env, file, run, simulate, options, shutdown } = profile(t);
+  const calls = await receiver(shutdown, env);
   env.ALEKTOR_MODE = 'both';
   env.PATH = env.HOME;
   fs.writeFileSync(file('paplay'), '#!/bin/sh\necho beep >> "$HOME/sound"\n', { mode: 0o755 });
   run('init');
   simulate('darwin', 'setup');
-  const { call } = liveServer(t, file(mac), env);
+  const { call } = liveServer(shutdown, file(mac), env);
   await call('done', 'chat');
   run('off', 'chat');
   await call('done', 'silent');
   execFileSync(process.execPath, [cli, 'hook', 'codex', '{}'], options);
-  await until(() => calls.length === 2 && read(file('sound')).trim().split('\n').length === 2);
+  await until(() => calls.length === 2 && fs.existsSync(file('sound')) && read(file('sound')).trim().split('\n').length === 2);
   assert.equal(calls[0].message, 'chat');
   assert.equal(calls[1].priority, 4);
 });

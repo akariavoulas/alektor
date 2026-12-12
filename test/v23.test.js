@@ -1,4 +1,5 @@
 'use strict';
+const { workerEnv, removeHome, closeServer } = require('./workers.cjs');
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -19,15 +20,15 @@ const read = f => fs.readFileSync(f, 'utf8');
 
 function home(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'Alektor 23 '));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return { ...process.env, HOME: dir, USERPROFILE: dir, ALEKTOR_MODE: 'push', ALEKTOR_TOPIC: 'test',
+  t.after(() => removeHome(dir));
+  return { ...process.env, ...workerEnv(dir), HOME: dir, USERPROFILE: dir, ALEKTOR_MODE: 'push', ALEKTOR_TOPIC: 'test',
     ALEKTOR_REPEAT: '1', ALEKTOR_MIN_SECONDS: '0', ALEKTOR_URL: '', VSCODE_URI: '', VSCODE_PID: '' };
 }
 
 test('phone app fallbacks with no usable HTTPS link and no invented session from a local UUID', () => {
   for (const [agent, address] of [
-    ['Claude Desktop', 'https://claude.ai/recents'], ['claude-ai', 'https://claude.ai/recents'], ['Cowork', 'https://claude.ai/recents'],
-    ['claude', 'https://claude.ai/code'], ['codex', codex], ['OpenAI Codex', codex], ['codex-hook', codex],
+    ['Claude Desktop', 'claude://'], ['claude-ai', 'claude://'], ['Cowork', 'claude://'],
+    ['claude', 'claude://code'], ['codex', codex], ['OpenAI Codex', codex], ['codex-hook', codex],
     ['cursor', 'https://cursor.com/'], ['Windsurf', 'https://windsurf.com/'], ['Grok Build', 'https://grok.com/'],
     ['Gemini CLI', 'https://gemini.google.com/app'], ['VS Code / Copilot', 'https://code.visualstudio.com/'],
     ['Copilot CLI', 'https://github.com/copilot'], ['vscode', 'https://code.visualstudio.com/'],
@@ -36,7 +37,7 @@ test('phone app fallbacks with no usable HTTPS link and no invented session from
     assert.equal(result.click, address, agent);
     assert.deepEqual(result.actions, [{ action: 'view', label: 'Open', url: address }]);
   }
-  assert.equal(body(target({}, 'Claude', {}, true)).click, 'https://claude.ai/recents');
+  assert.equal(body(target({}, 'Claude', {}, true)).click, 'claude://');
   assert.equal(body(target({ client: 'Cursor' }, 'generic', {})).click, 'https://cursor.com/');
   assert.equal(body(target({ home_url: 'https://example.org/' }, 'new client', {})).click, 'https://example.org/');
   assert.equal(body(target({}, 'new client', { ALEKTOR_HOME_URL: 'https://example.org/' })).click, 'https://example.org/');
@@ -47,10 +48,10 @@ test('host URLs win over home pages, local links and environment fallbacks stay 
   for (const payload of [{ url: chat }, { chatUrl: chat }, { conversation: { url: chat } }, { task: { url: chat } },
     { sessionUrl: chat }, { 'thread-url': chat }]) {
     const dest = target(payload, 'Cowork', { CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_unrelated' }, true);
-    assert.equal(dest.desktopUrl, chat);
+    assert.equal(dest.desktopUrl, 'claude://claude.ai/chat/' + id);
     assert.equal(body(dest).click, chat);
   }
-  const exact = 'https://claude.ai/code/session_live';
+  const exact = 'claude://code/session_live';
   const remote = target({ session_id: 'session_live', terminal_uri: 'iterm2://session/example' }, 'claude', {});
   assert.equal(remote.desktopUrl, 'iterm2://session/example');
   assert.equal(body(remote).click, exact);
@@ -70,7 +71,9 @@ test('Codex thread links accept canonical thread IDs and never cross into the ph
     assert.ok(!JSON.stringify(body(dest)).includes(id));
   }
   const url = codex + '/tasks/task_abc';
-  assert.equal(target({ task_url: url, thread_id: id }, 'codex', {}).desktopUrl, url);
+  const both = target({ task_url: url, thread_id: id }, 'codex', {});
+  assert.equal(both.desktopUrl, desktop);
+  assert.equal(body(both).click, url);
   assert.equal(target({ thread_id: 'local' }, 'codex', {}).desktopUrl, codex);
   for (const value of [desktop + '?tool=foo', desktop + '#fragment', desktop + '/extra', 'codex://new/', 'codex://threads/abc',
     'vscode://chat-plugin/install?source=other', 'javascript:bad', 'iterm2://run/foo', 'file:///tmp/session']) {
@@ -88,7 +91,7 @@ test('derive the originating project from hook input, without leaking private pa
   const unix = target({ cwd: '/home/secret/Εργασία/', client: 'vscode' }, 'claude', {});
   assert.equal(unix.windowTitle, 'Εργασία');
   assert.equal(decodeURI(unix.desktopUrl), 'vscode://file/home/secret/Εργασία/');
-  assert.equal(body(unix).click, 'https://claude.ai/code');
+  assert.equal(body(unix).click, 'claude://code');
   const terminal = target({ cwd: '/tmp/project', terminal_pid: 789 }, 'gemini', { WT_SESSION: '123' });
   assert.equal(terminal.app, 'WindowsTerminal');
   assert.equal(terminal.windowTitle, 'project');
@@ -107,11 +110,11 @@ test('real MCP and hook delivery send text, Click, X-Click and Open to ntfy', { 
     request.on('end', () => { calls.push([request.headers, JSON.parse(raw)]); response.end('{}'); });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => { server.close(); server.closeAllConnections?.(); });
+  t.after(() => closeServer(server));
   env.ALEKTOR_SERVER = 'http://127.0.0.1:' + server.address().port;
   async function send(args, input, url) {
-    const child = spawn(process.execPath, [cli, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
-    const close = new Promise(resolve => child.on('close', resolve));
+    const child = spawn(process.execPath, [cli, ...args], { env, timeout: 10000, stdio: ['pipe', 'ignore', 'ignore'] });
+    const close = new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
     child.stdin.end(input);
     assert.equal(await close, 0);
     const until = Date.now() + 4000;
@@ -129,11 +132,11 @@ test('real MCP and hook delivery send text, Click, X-Click and Open to ntfy', { 
       { id: 1, method: 'initialize', params: { clientInfo: { name: 'Claude Desktop' } } },
       { id: 2, method: 'tools/call', params: { name: 'notify_user', arguments: { event: 'done', message: 'Έτοιμο', url } } },
     ];
-    await send(['mcp'], messages.map(m => JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n').join(''), url || 'https://claude.ai/recents');
+    await send(['mcp'], messages.map(m => JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n').join(''), url || 'claude://');
   }
   await send(['hook', 'codex', JSON.stringify({ 'thread-id': id, cwd: '/home/secret' })], '', codex);
   await send(['hook', 'gemini'], '{"hook_event_name":"AfterAgent"}', 'https://gemini.google.com/app');
-  await send(['hook', 'claude'], '{"hook_event_name":"Stop","session_id":"session_test"}', 'https://claude.ai/code/session_test');
+  await send(['hook', 'claude'], '{"hook_event_name":"Stop","session_id":"session_test"}', 'claude://code/session_test');
 });
 
 test('Windows foreground selection and native signatures, without touching live processes', {
@@ -160,7 +163,7 @@ test('single bilingual interruption warning, silent recheck and Windows clickabl
   assert.match(win, /_open ' \+ \$Data.uri/);
 });
 
-test('desktop click dismisses an active window and opens a background exact session on Linux and macOS', {
+test('desktop click dismisses an active window and raises an installed editor without opening a browser on Linux and macOS', {
   skip: process.platform !== 'linux',
 }, t => {
   const env = home(t);
@@ -171,7 +174,7 @@ test('desktop click dismisses an active window and opens a background exact sess
 case "$0" in
   *wmctrl) if [ "$1" = "-lpx" ]; then echo "0x000abc 0 42 code.Code host Project"; else echo raised >> "$LOG"; fi;;
   *xprop) echo "_NET_ACTIVE_WINDOW = $ACTIVE";;
-  *osascript) if [ "$ACTIVE" = "0xabc" ]; then echo active; else echo raised; fi;;
+  *osascript) if [ "$ACTIVE" = "0xabc" ]; then echo active; else echo raised >> "$LOG"; echo raised; fi;;
   *) echo "$1" >> "$LOG";;
 esac\n`, { mode: 0o755 });
   }
@@ -180,11 +183,11 @@ esac\n`, { mode: 0o755 });
       fs.writeFileSync(env.LOG, '');
       const script = `Object.defineProperty(process,'platform',{value:'${platform}'});
         require('./bin/desktop').focus({app:'Code',pid:42,windowTitle:'Project',desktopUrl:'${chat}'});`;
-      execFileSync(process.execPath, ['-e', script], { cwd: root, env: { ...env, ACTIVE: active } });
+      execFileSync(process.execPath, ['-e', script], { cwd: root, env: { ...env, ACTIVE: active }, timeout: 8000 });
       return read(env.LOG);
     }
     assert.equal(click('0xabc'), '', platform);
-    assert.ok(click('0xdef').includes(chat), platform);
+    assert.equal(click('0xdef').trim(), 'raised', platform);
   }
 });
 
@@ -217,7 +220,7 @@ test('both mode produces visible, clickable text from a real hook even without a
     'xdg-open': 'echo "$1" >> "$LOG"',
     paplay: 'exit 0',
   })) fs.writeFileSync(path.join(env.HOME, command), '#!/bin/sh\n' + script + '\n', { mode: 0o755 });
-  execFileSync(process.execPath, [cli, 'hook', 'gemini'], { env,
+  execFileSync(process.execPath, [cli, 'hook', 'gemini'], { env, timeout: 8000,
     input: '{"hook_event_name":"Notification","message":"Review the update"}', stdio: 'pipe' });
   const until = Date.now() + 4500;
   while (Date.now() < until && (!fs.existsSync(env.LOG) || !read(env.LOG).includes('gemini.google.com'))) {

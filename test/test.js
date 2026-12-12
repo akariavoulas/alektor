@@ -1,4 +1,5 @@
 'use strict';
+const { workerEnv, removeHome, closeServer } = require('./workers.cjs');
 // Self-contained tests: run with a fake HOME so nothing real is touched.
 const assert = require('assert');
 const fs = require('fs');
@@ -22,7 +23,7 @@ const server = http.createServer((req, res) => {
 
 function env(extra = {}) {
   return Object.assign({}, process.env, {
-    HOME: home,
+    ...workerEnv(home), HOME: home,
     APPDATA: path.join(home, 'AppData', 'Roaming'),
     LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
     XDG_CONFIG_HOME: path.join(home, '.config'),
@@ -51,8 +52,9 @@ async function run(args, input, extra) {
 }
 
 function runProcess(args, input, extra) {
-  return new Promise((resolve) => {
-    const p = spawn(process.execPath, [BIN, ...args], { env: env(extra) });
+  return new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, [BIN, ...args], { env: env(extra), timeout: 20000 });
+    p.once('error', reject);
     let stdout = '', stderr = '';
     p.stdout.on('data', (c) => (stdout += c));
     p.stderr.on('data', (c) => (stderr += c));
@@ -62,19 +64,12 @@ function runProcess(args, input, extra) {
 }
 
 async function mcpSession(messages) {
-  return new Promise((resolve) => {
-    const p = spawn(process.execPath, [BIN, 'mcp'], { env: env() });
-    let out = '';
-    p.stdout.on('data', (c) => {
-      out += c;
-      const lines = out.split('\n').filter(Boolean);
-      if (lines.length >= messages.filter((m) => m.id !== undefined).length) {
-        p.kill();
-        resolve(lines.map((l) => JSON.parse(l)));
-      }
-    });
-    for (const m of messages) p.stdin.write(JSON.stringify(m) + '\n');
-  });
+  const input = messages.map(m => JSON.stringify(m) + '\n').join('');
+  const { status, stdout, stderr } = await runProcess(['mcp'], input);
+  assert.strictEqual(status, 0, stderr);
+  const replies = stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.strictEqual(replies.length, messages.filter(m => m.id !== undefined).length);
+  return replies;
 }
 
 (async () => {
@@ -142,9 +137,12 @@ async function mcpSession(messages) {
   await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Stop', session_id: 's1' }));
   assert.strictEqual(received.length, 1, 'quick task alerts too');
   const sf = path.join(home, '.alektor', 'sessions', 's1.json');
-  fs.writeFileSync(sf, JSON.stringify({ start: Date.now() - 125000 }));
+  const start = Date.now() - 125000;
+  fs.writeFileSync(sf, JSON.stringify({ start }));
   await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Stop', session_id: 's1' }));
-  assert.ok(/2m 5s/.test(received[1].message), received[1].message);
+  // The CLI can take over 500 ms to start on a loaded machine.
+  const elapsed = /took 2m (\d+)s/.exec(received[1].message);
+  assert.ok(elapsed && Number(elapsed[1]) >= 5 && 120 + Number(elapsed[1]) <= Math.round((Date.now() - start) / 1000), received[1].message);
   // optional quiet threshold still works
   await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's2' }));
   await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Stop', session_id: 's2' }), { ALEKTOR_MIN_SECONDS: '60' });
@@ -218,10 +216,10 @@ async function mcpSession(messages) {
   assert.ok(!/alektor/.test(fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8')));
   console.log('✔ uninstall removes only alektor entries');
 
-  server.close();
-  fs.rmSync(home, { recursive: true, force: true });
-  console.log('\nAll tests passed.');
-})().catch((e) => {
+})().finally(async () => {
+  try { await removeHome(home); }
+  finally { await closeServer(server); }
+}).then(() => console.log('\nAll tests passed.')).catch(e => {
   console.error('✘', e);
-  process.exit(1);
+  process.exitCode = 1;
 });

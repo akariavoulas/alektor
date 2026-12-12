@@ -1,4 +1,5 @@
 'use strict';
+const { workerEnv, drainWorkers, removeHome, closeServer } = require('./workers.cjs');
 
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -18,7 +19,7 @@ const linux = process.platform === 'linux';
 const base = process.platform === 'win32' ? join('AppData') :
   process.platform === 'darwin' ? join('Library/Application Support') : join('.config');
 function env(dir = tmp) {
-  return { ...process.env, HOME: dir, USERPROFILE: dir, APPDATA: path.join(dir, 'AppData'), LOCALAPPDATA: path.join(dir, 'Local'),
+  return { ...process.env, ...workerEnv(dir), HOME: dir, USERPROFILE: dir, APPDATA: path.join(dir, 'AppData'), LOCALAPPDATA: path.join(dir, 'Local'),
     XDG_CONFIG_HOME: path.join(dir, '.config'), CLAUDE_CONFIG_DIR: path.join(dir, '.claude'),
     CODEX_HOME: path.join(dir, '.codex'), ALEKTOR_MODE: 'push', ALEKTOR_TOPIC: 'private-test-topic',
     ALEKTOR_REPEAT: '2', ALEKTOR_REPEAT_GAP: '1', ALEKTOR_LANG: 'en', ALEKTOR_MIN_SECONDS: '0',
@@ -27,7 +28,7 @@ function env(dir = tmp) {
 Object.assign(process.env, env());
 const { target, safeLink, alertBody, sendPush } = require('../bin/alerts.cjs');
 const { saveActivation, activate, showPopup, shortcut } = require('../bin/desktop');
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+after(() => removeHome(tmp));
 
 function run(args, input = '', extra = {}, bin = cli, cwd = tmp) {
   return new Promise((resolve, reject) => {
@@ -62,7 +63,9 @@ async function ntfy(t, respond = (_index, res) => res.end('{}')) {
     });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => { server.close(); server.closeAllConnections?.(); });
+  t.after(async () => {
+    try { await drainWorkers(tmp); } finally { await closeServer(server); }
+  });
   return { calls, ALEKTOR_SERVER: 'http://127.0.0.1:' + server.address().port };
 }
 
@@ -90,7 +93,10 @@ test('link selection uses real session URLs and rejects unsafe actions', () => {
 });
 
 test('Claude approval while focused fires exactly twice, in parallel with a delayed response', async t => {
-  const { calls, ALEKTOR_SERVER } = await ntfy(t, (index, res) => setTimeout(() => res.end('{}'), index === 1 ? 1200 : 0));
+  const { calls, ALEKTOR_SERVER } = await ntfy(t, (index, res) => {
+    const timer = setTimeout(() => res.end('{}'), index === 1 ? 1200 : 0);
+    res.once('close', () => clearTimeout(timer));
+  });
   const options = { ALEKTOR_SERVER, CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_exact' };
   const emit = hook_event_name => ok(['hook', 'claude'], {
     hook_event_name, session_id: 'active', notification_type: 'permission_prompt', focused: true,
@@ -107,7 +113,7 @@ test('Claude approval while focused fires exactly twice, in parallel with a dela
   assert.ok(returned < 1000 && gap > 700 && gap < 1400);
   for (const { body, headers } of calls) {
     assert.equal(body.priority, 5);
-    assert.equal(headers.click, 'https://claude.ai/code/session_exact');
+    assert.equal(headers.click, 'claude://code/session_exact');
     assert.equal(body.click, headers.click);
     assert.deepEqual(body.actions, [{ action: 'view', label: 'Open', url: body.click }]);
   }
@@ -198,7 +204,7 @@ test('project-hooks merges idempotently and works standalone in a cloud checkout
   await ok([], input, options, helper);
   const call = JSON.parse(read(log));
   assert.equal(call.server, 'https://notify.example/path');
-  assert.equal(call.headers.Click, 'https://claude.ai/code/session_123');
+  assert.equal(call.headers.Click, 'claude://code/session_123');
   assert.equal(JSON.parse(call.body).topic, 'private-test-topic');
   assert.equal(JSON.parse(call.body).priority, 4);
   const invalid = await run(['--test'], '', { ...options, ALEKTOR_SERVER: 'http://insecure.example' }, helper);
@@ -213,7 +219,7 @@ test('cloud test reports proxy block without exposing topic', { skip: !linux }, 
   const proxy = http.createServer();
   proxy.on('connect', (_, socket) => socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'));
   await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
-  t.after(() => proxy.close());
+  t.after(() => closeServer(proxy));
   const address = 'http://127.0.0.1:' + proxy.address().port;
   const r = await run(['project-hooks', '--test'], '', { HTTPS_PROXY: address, https_proxy: address,
     NO_PROXY: '', no_proxy: '', ALEKTOR_SERVER: 'https://test.invalid' });
@@ -313,6 +319,7 @@ test('desktop click focuses the window and opens the supplied URL only once per 
   for (const name of ['notify-send', 'wmctrl', 'xdg-open']) {
     fs.writeFileSync(path.join(dir, name), '#!/bin/sh\necho "$0 $*" >> "$CLICK_LOG"\ncase "$0" in *notify-send) echo open;; *wmctrl) echo "0xabc 0 42 app";; esac\n', { mode: 0o755 });
   }
+  fs.writeFileSync(path.join(dir, 'xdg-mime'), '#!/bin/sh\necho code.desktop\n', { mode: 0o755 });
   const old = process.env.PATH;
   process.env.PATH = dir;
   process.env.CLICK_LOG = log;
@@ -401,7 +408,7 @@ test('real HTTPS cloud hook posts to a private server, no local install or sound
     req.on('end', () => { calls.push({ headers: req.headers, body: JSON.parse(body) }); res.end('{}'); });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
+  t.after(() => closeServer(server));
   await ok(['project-hooks'], '', env(dir), cli, dir);
   const helper = path.join(dir, '.claude/alektor.cjs');
   const options = {
@@ -410,7 +417,7 @@ test('real HTTPS cloud hook posts to a private server, no local install or sound
   };
   await ok([], { hook_event_name: 'PermissionRequest' }, options, helper);
   assert.equal(calls.length, 2);
-  assert.equal(calls[1].headers.click, 'https://claude.ai/code/session_abc');
+  assert.equal(calls[1].headers.click, 'claude://code/session_abc');
   assert.equal(calls[1].body.priority, 5);
   assert.ok(!fs.existsSync(path.join(dir, '.alektor/alektor.js')));
 });

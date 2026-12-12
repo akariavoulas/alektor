@@ -1,4 +1,5 @@
 'use strict';
+const { workerEnv } = require('./workers.cjs');
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -20,7 +21,7 @@ function fixture(t) {
   const file = f => path.join(home, f);
   const old = { ...process.env };
   Object.assign(process.env, {
-    HOME: home, USERPROFILE: home, LOCALAPPDATA: file('Local'), APPDATA: file('Roaming'),
+    ...workerEnv(home), HOME: home, USERPROFILE: home, LOCALAPPDATA: file('Local'), APPDATA: file('Roaming'),
     XDG_CONFIG_HOME: file('cfg'), PATH: home, CODEX_HOME: file('custom/codex'),
     CLAUDE_CONFIG_DIR: file('custom/claude'), COPILOT_HOME: file('custom/copilot'),
     GEMINI_CLI_HOME: home, GROK_HOME: file('.grok'), ALEKTOR_MODE: 'off',
@@ -32,6 +33,7 @@ function fixture(t) {
     fs.rmSync(home, { recursive: true, force: true });
   });
   for (const id of Object.keys(require.cache)) if (id.startsWith(path.join(root, 'bin') + path.sep)) delete require.cache[id];
+  require('../bin/claude').controller = null;
   const api = require('../bin/integrations');
   const script = api.installSelf();
   function write(f, text = '{}') {
@@ -39,7 +41,7 @@ function fixture(t) {
     fs.writeFileSync(file(f), text);
     return file(f);
   }
-  const run = (...args) => execFileSync(process.execPath, [cli, ...args], { encoding: 'utf8', stdio: 'pipe' });
+  const run = (...args) => execFileSync(process.execPath, [cli, ...args], { encoding: 'utf8', stdio: 'pipe', timeout: 15000 });
   const automatic = (host = null, silent = true) => api.setup('all', 'win32', { automatic: true, silent, host });
   const update = (enabled, host = null) => api.updateDesktop('win32', enabled, { host });
   return { api, file, write, run, automatic, update, script };
@@ -193,7 +195,7 @@ function contact(config, client) {
     { method: 'notifications/initialized' },
     { method: 'tools/list', id: 2 },
   ].map(msg => JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n').join('');
-  const responses = execFileSync(config.command, config.args, { input, encoding: 'utf8' });
+  const responses = execFileSync(config.command, config.args, { input, encoding: 'utf8', timeout: 10000 });
   assert.equal(JSON.parse(responses.trim().split('\n')[1]).result.tools[0].name, 'notify_user');
 }
 
@@ -284,7 +286,7 @@ test('a deleted managed Claude file is recreated after launch, without populatin
 test('installed recheck is silent, respects removal and repairs settings after an update', t => {
   const { file, write, script } = fixture(t);
   const config = write('.cursor/mcp.json', '{"mcpServers":{}}');
-  const check = () => execFileSync(process.execPath, [script, '_recheck'], { encoding: 'utf8' });
+  const check = () => execFileSync(process.execPath, [script, '_recheck'], { encoding: 'utf8', timeout: 15000 });
   assert.equal(check(), '');
   assert.equal(json(config).mcpServers.alektor, undefined);
   const marker = write('.alektor/desktop-installed', '');

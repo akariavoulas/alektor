@@ -1,4 +1,5 @@
 'use strict';
+const { closeServer } = require('./workers.cjs');
 
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -17,7 +18,7 @@ Object.assign(process.env, {
 const { home, target, alertBody, sendPush, setEnabled } = require('../bin/alerts.cjs');
 const { windowsPopup } = require('../bin/desktop');
 const read = f => fs.readFileSync(f, 'utf8');
-const recent = 'https://claude.ai/recents';
+const recent = 'claude://claude.ai/recents';
 const exact = 'https://claude.ai/chat/private-conversation';
 const generic = 'https://github.com/akariavoulas/alektor';
 const log = () => read(path.join(home, 'alektor.log'));
@@ -31,7 +32,7 @@ async function receiver(t, statuses = []) {
     res.writeHead(statuses.shift() || 200).end('{}');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => { server.close(); server.closeAllConnections?.(); });
+  t.after(() => closeServer(server));
   return { calls, server: 'http://127.0.0.1:' + server.address().port };
 }
 
@@ -50,7 +51,7 @@ test('Claude-Data upgrade tags the MCP server and routes real calls with ambiguo
   const env = { ...process.env, PATH: dir, CLAUDE_CONFIG_DIR: path.join(dir, '.claude') };
   execFileSync(process.execPath, ['-e',
     "const api = require('./bin/integrations'); api.installSelf(); api.setup('chat', 'win32', {host:null})"],
-  { cwd: root, env });
+  { cwd: root, env, timeout: 15000 });
   const config = JSON.parse(read(file));
   assert.equal(config.theme, 'dark');
   const entry = config.mcpServers.alektor;
@@ -70,23 +71,24 @@ test('Claude-Data upgrade tags the MCP server and routes real calls with ambiguo
     assert.equal(await status, 0);
     assert.match(text, /phone: sent/);
     assert.equal(calls.length, 1);
-    checkClick(calls.shift(), url || recent);
+    checkClick(calls.shift(), url || 'claude://');
   }
   assert.match(log(), /alert chat app=Claude link=home/);
   assert.match(log(), /alert chat app=Claude link=exact/);
   assert.doesNotMatch(log(), /private-|claude\.ai/);
 });
 
-test('both screens use official homes, reject ntfy destinations and prefer exact task URLs', () => {
+test('both screens use official app destinations, reject ntfy links and prefer exact tasks', () => {
   for (const [agent, address] of [
-    ['claude-chat', recent], ['Claude Code', 'https://claude.ai/code'], ['ChatGPT', 'https://chatgpt.com/codex'],
+    ['claude-chat', 'claude://'], ['Claude Code', 'claude://code'], ['ChatGPT', 'https://chatgpt.com/codex'],
     ['Codex', 'https://chatgpt.com/codex'], ['Cursor', 'https://cursor.com/'], ['VS Code', 'https://code.visualstudio.com/'],
     ['Windsurf', 'https://windsurf.com/'], ['Unknown', generic],
   ]) {
     for (const url of [undefined, 'http://ntfy.sh/topic', 'https://ntfy.sh/', 'https://private.ntfy.sh./topic', exact]) {
       const expected = url === exact ? exact : address;
       const dest = target({ url }, agent, {}, true);
-      assert.equal(dest.desktopUrl, expected, agent);
+      const laptop = agent === 'claude-chat' ? (url === exact ? exact.replace('https:', 'claude:') : recent) : expected;
+      assert.equal(dest.desktopUrl, laptop, agent);
       assert.equal(alertBody({}, { target: dest }).click, expected, agent);
     }
   }
@@ -127,7 +129,7 @@ test('only a verified visible toast suppresses a separate clickable card on Wind
     const saved = JSON.parse(read(shown.ALEKTOR_TARGET_FILE));
     assert.deepEqual(saved, toast.target);
     assert.equal(saved.deliveryId, data.deliveryId);
-    assert.equal(saved.desktopUrl, status === 'timeout' ? exact : recent);
+    assert.equal(saved.desktopUrl, status === 'timeout' ? exact.replace('https:', 'claude:') : recent);
   }
   assert.match(log(), /\[01234abcde\] desktop banner confirmed/);
   assert.match(log(), /toast error ETIMEDOUT/);

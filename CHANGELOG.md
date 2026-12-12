@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.5.0 — Unreleased
+
+- Keep Windows reminders and fallback cards open until clicked or dismissed. Use a short alert only for a verified foreground source.
+- Use Claude app links for mobile launch and Code sessions. Open known chats in Claude Desktop, prefer local Codex threads and focus or launch installed editors before falling back to the browser.
+- Keep exact HTTPS links for individual Claude chats and ChatGPT on phones. Restrict native links to supported routes.
+- Close test MCP sessions, HTTP connections and timers, and wait for detached workers before deleting temporary profiles.
+
 ## 2.4.0 — Unreleased
 
 - Register and repair the Windows Start menu shortcut for `Alektor.Notify` during setup and tray startup. Check for visible banner text and start a separate clickable, topmost card when Windows cannot confirm it.

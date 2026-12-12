@@ -88,23 +88,52 @@ function formatDuration(sec, cfg) {
 const uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
 const threadId = new RegExp('^' + uuid + '$');
 const codexLink = new RegExp('^codex://threads/' + uuid + '$');
+// Match the original string before URL normalization. No commands, query
+// parameters, encoded separators, dot segments, credentials or extra paths.
+const claudeMobile = /^claude:\/\/(?:code(?:\/[A-Za-z0-9_-]{1,160})?)?$/;
+const claudeDesktop = /^claude:\/\/claude\.ai\/(?:recents|chat\/[A-Za-z0-9_-]{1,160})$/;
 function safeLink(value) {
   if (typeof value !== 'string' || value.length > 2048 || /[\x00-\x1f\x7f\\]/.test(value)) return;
+  if (claudeMobile.test(value) || claudeDesktop.test(value)) return value;
   try {
     const url = new URL(value);
     if (!url.hostname || url.username || url.password) return;
-    if (url.protocol === 'https:' || codexLink.test(value)) return url.href;
+    if (url.protocol === 'https:' && !/(^|\.)ntfy\.sh\.?$/i.test(url.hostname)) return url.href;
+    if (codexLink.test(value)) return url.href;
     if (/^vscode(-insiders)?:$/.test(url.protocol) && url.host === 'file' && /^\/[^/]/.test(url.pathname)) return url.href;
     if (url.protocol === 'iterm2:' && url.host === 'session') return url.href;
   } catch {}
 }
 
+// Only mobile routes belong in ntfy. A desktop chat URI has an HTTPS
+// equivalent, but no documented Claude mobile scheme for a specific chat.
 function webLink(value) {
   const url = safeLink(value);
-  if (!url?.startsWith('https:')) return;
-  if (/(^|\.)ntfy\.sh\.?$/i.test(new URL(url).hostname)) return;
+  if (!url) return;
+  if (claudeMobile.test(url)) return url;
+  if (claudeDesktop.test(url)) return url === 'claude://claude.ai/recents' ? 'claude://' : url.replace('claude:', 'https:');
+  if (!url.startsWith('https:')) return;
+  const parsed = new URL(url);
+  if (parsed.origin === 'https://claude.ai') {
+    const code = /^\/code(?:\/([A-Za-z0-9_-]{1,160}))?\/?$/.exec(parsed.pathname);
+    if (code) return 'claude://code' + (code[1] ? '/' + code[1] : '');
+    if (/^\/(recents\/?)?$/.test(parsed.pathname)) return 'claude://';
+  }
   return url;
 }
+
+function desktopChat(link) {
+  if (!link || link === 'claude://') return 'claude://claude.ai/recents';
+  if (!link.startsWith('https:')) return link;
+  const parsed = new URL(link);
+  if (parsed.origin !== 'https://claude.ai') return link;
+  const code = webLink(link);
+  if (code?.startsWith('claude://code')) return code;
+  const chat = /^\/chat\/([A-Za-z0-9_-]{1,160})\/?$/.exec(parsed.pathname);
+  if (chat) return 'claude://claude.ai/chat/' + chat[1];
+  return /^\/(recents\/?)?$/.test(parsed.pathname) ? 'claude://claude.ai/recents' : link;
+}
+
 const defaultHome = 'https://github.com/akariavoulas/alektor';
 const destinations = {
   chat: ['Claude', 'https://claude.ai/recents'],
@@ -148,8 +177,15 @@ function target(input = {}, agent = '', env = process.env, mcp = false) {
     input.session_url, input.sessionUrl, input['session-url'], input.task_url, input.taskUrl, input['task-url'],
     input.thread_url, input.threadUrl, input['thread-url'], input.chat_url, input.chatUrl, input.conversation_url, input.conversationUrl,
     input.session?.url, input.thread?.url, input.task?.url, input.chat?.url, input.conversation?.url,
-    input.url, env.ALEKTOR_URL,
+    input.url,
   ];
+  if (host === 'chat') {
+    const conversation = input.conversation_id || input.conversationId || input.chat_id || input.chatId || input.conversation?.id || input.chat?.id;
+    if (typeof conversation === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(conversation)) {
+      links.push('https://claude.ai/chat/' + conversation);
+    }
+  }
+  links.push(env.ALEKTOR_URL);
   if ((!agent && !host) || host === 'claude') {
     links.push(env.CLAUDE_CODE_SESSION_URL, env.CLAUDE_SESSION_URL, env.CLAUDE_CODE_REMOTE_SESSION_URL);
     const id = env.CLAUDE_CODE_BRIDGE_SESSION_ID || env.CLAUDE_CODE_REMOTE_SESSION_ID || input.session_id;
@@ -163,11 +199,11 @@ function target(input = {}, agent = '', env = process.env, mcp = false) {
   const inherited = host === 'chat' ? [] : [env.VSCODE_URI, env.VSCODE_URL, env.TERMINAL_SESSION_URL, env.TERMINAL_URI];
   let local = [input.desktop_url, input.vscode_uri, input.vscode_url, input.terminal_uri, input.terminal_url,
     input.terminal_session_url, ...inherited]
-    .map(safeLink).find(s => s && (!s.startsWith('https:') || webLink(s))) || valid.find(s => !s.startsWith('https:'));
+    .map(safeLink).find(Boolean) || valid.find(s => !webLink(s));
   // Codex PermissionRequest calls this session_id. Legacy notify calls it thread-id.
   const id = input['thread-id'] || input.thread_id || input.threadId || input.thread?.id
     || (agent === 'codex-hook' && input.session_id) || env.CODEX_THREAD_ID;
-  if (!local && !url && host === 'codex' && typeof id === 'string' && threadId.test(id)) local = 'codex://threads/' + id;
+  if (!local && host === 'codex' && typeof id === 'string' && threadId.test(id)) local = 'codex://threads/' + id;
   const pid = Number(input.window_pid || input.terminal_pid || input.vscode_pid || (host !== 'chat' && env.VSCODE_PID) || env.ALEKTOR_WINDOW_PID || process.ppid);
   const cwd = input.cwd || input.project_dir || input.workspace_folder || input.workspace?.path || env.CLAUDE_PROJECT_DIR;
   const project = typeof cwd === 'string' ? cwd.replace(/\\/g, '/').replace(/\/+$/, '') : '';
@@ -175,17 +211,23 @@ function target(input = {}, agent = '', env = process.env, mcp = false) {
   const client = String(input.client || agent).toLowerCase();
   const editor = local?.startsWith('vscode') || env.VSCODE_PID || env.TERM_PROGRAM === 'vscode' || /vs[ -]?code/.test(client);
   const [nativeApp, homeUrl] = destinations[host] || ['Terminal'];
-  const app = host === 'chat' ? 'Claude' : /cursor/.test(client) ? 'Cursor' : /windsurf/.test(client) ? 'Windsurf'
+  const app = host === 'chat' ? 'Claude' : /chatgpt/.test(client) ? 'ChatGPT'
+    : /cursor/.test(client) ? 'Cursor' : /windsurf/.test(client) ? 'Windsurf'
     : editor ? (/insiders/.test(client) || local?.startsWith('vscode-insiders:') ? 'Code - Insiders' : 'Code')
       : env.WT_SESSION ? 'WindowsTerminal' : env.TERM_PROGRAM === 'iTerm.app' ? 'iTerm2'
         : env.TERM_PROGRAM || /copilot[ -]?cli/.test(client) ? 'Terminal' : nativeApp;
-  const folder = !local && !url && ['Code', 'Code - Insiders'].includes(app) ? projectLink(project, app !== 'Code') : undefined;
-  const result = { url, desktopUrl: local || url || folder, app, pid: Number.isSafeInteger(pid) && pid > 0 ? pid : undefined,
+  const folder = !local && (!url || host === 'vscode') && ['Code', 'Code - Insiders'].includes(app) ? projectLink(project, app !== 'Code') : undefined;
+  const result = { url, desktopUrl: local || folder || url, app, pid: Number.isSafeInteger(pid) && pid > 0 ? pid : undefined,
     windowTitle: typeof title === 'string' && title ? title.slice(0, 200) : undefined };
   if (!url) {
     result.homeUrl = homeUrl || webLink(env.ALEKTOR_HOME_URL) || webLink(input.home_url) || defaultHome;
     // Keep local thread, editor and terminal links on the computer only.
     result.desktopUrl ||= result.homeUrl;
+  }
+  if (!local && host === 'chat') result.desktopUrl = desktopChat(url);
+  if (!local && !folder && host === 'claude') {
+    const code = webLink(url || homeUrl);
+    if (code?.startsWith('claude://code')) result.desktopUrl = code;
   }
   if (folder) result.projectLink = true;
   return result;
@@ -270,7 +312,7 @@ async function sendPush(cfg, body, channel, id) {
   let status;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (disabled(channel)) { trace('muted'); return null; }
-    trace('attempt ' + (attempt + 1) + ' Click=' + (body.click === defaultHome ? 'default' : 'https'));
+    trace('attempt ' + (attempt + 1) + ' Click=' + (body.click === defaultHome ? 'default' : new URL(body.click).protocol.slice(0, -1)));
     try {
       status = await post(server.href.replace(/\/+$/, ''), body, cfg.cloud);
       trace('HTTP ' + status);
@@ -402,5 +444,5 @@ if (require.main === module) {
     if (test) process.exitCode = 1;
   });
 }
-module.exports = { home, logStep, TEXTS, t, disabled, setEnabled, safeLink, target, alertBody, sendPush,
+module.exports = { home, logStep, TEXTS, t, disabled, setEnabled, safeLink, webLink, target, alertBody, sendPush,
   pushSeries, repeatCount, claudeEvent, claudeEvents, reportFailure, cloudHook };
