@@ -19,7 +19,7 @@ dialog() {
     terminal) printf '%s\n' "$1"; read -rp 'OK [Enter] · Cancel [Ctrl+C] ' _ </dev/tty ;;
   esac
 }
-dialog 'Alektor 2.3.0 · Andreas Kariavoulas · MIT
+dialog 'Alektor 2.4.0 · Andreas Kariavoulas · MIT
 
 Get sound and ntfy phone alerts. Setup installs Node.js locally if needed, backs up settings and adds MCP, hooks and Desktop shortcuts. Two switches start ON by default.
 A. Claude Chat (notify_user)

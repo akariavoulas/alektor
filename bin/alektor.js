@@ -15,13 +15,13 @@
 const fs = require('fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { home: HOME_DIR, TEXTS, t, disabled, target, alertBody, sendPush,
+const { home: HOME_DIR, logStep, TEXTS, t, disabled, target, alertBody, sendPush,
   pushSeries, repeatCount, claudeEvent, reportFailure, cloudHook } = require('./alerts.cjs');
 const { registeredName, observe, summary } = require('./connections');
 const { removeInstalledFiles, installSelf, setup, switchChannel, claudeDiagnostics, mcpEntry, detectAgents, projectHooks, uninstall } = require('./integrations');
 const { playSound, desktopPopup, desktopInstall, activate } = require('./desktop');
 const crypto = require('node:crypto');
-const VERSION = '2.3.0';
+const VERSION = '2.4.0';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 
 // ---------------------------------------------------------------- config
@@ -95,8 +95,11 @@ function background(command, payload) {
   const child = spawn(process.execPath, [__filename, command], {
     stdio: ['pipe', 'ignore', process.stderr.isTTY ? 'inherit' : 'ignore'], detached: true, windowsHide: true,
   });
-  child.on('error', () => reportFailure('Could not launch notification worker'));
-  child.stdin.on('error', () => {});
+  child.on('error', e => {
+    logStep('worker launch error ' + e.code, payload.deliveryId);
+    reportFailure('Could not launch notification worker');
+  });
+  child.stdin.on('error', e => logStep('worker pipe error ' + e.code, payload.deliveryId));
   child.stdin.end(JSON.stringify(payload));
   child.unref();
 }
@@ -106,19 +109,29 @@ async function notify(p = {}, worker = false) {
   const mode = p.mode || cfg.mode;
   const result = { event: p.event || 'info', sound: null, push: null, popup: false };
   if (disabled(p.channel) || mode === 'off') return result;
+  p.deliveryId = crypto.randomBytes(5).toString('hex');
+  const trace = step => logStep(step, p.deliveryId);
   p.target ||= target(p);
   const body = alertBody(cfg, p);
-  p.sentAt = Date.now();
+  trace('alert ' + (p.channel || 'manual') + ' app=' + p.target.app + ' link=' + (p.target.url ? 'exact' : 'home'));
   const local = mode === 'sound' || mode === 'both';
   const push = mode === 'push' || mode === 'both';
   // Start the request and all repeats before creating the WAV or popup.
-  const sent = !push ? null : worker ? pushSeries(cfg, p, body) : sendPush(cfg, body, p.channel);
-  if (!worker && push && cfg.topic && repeatCount(cfg, p) > 1) background('_repeat', p);
-  const sound = local ? playSound(cfg) : null;
-  if (local && cfg.desktopPopup) {
-    desktopPopup(body.title, body.message, p.target, p.channel);
-    result.popup = true;
+  const sent = !push ? null : worker ? pushSeries(cfg, p, body) : sendPush(cfg, body, p.channel, p.deliveryId);
+  if (!push) trace('phone disabled');
+  if (!worker && push && cfg.topic && repeatCount(cfg, p) > 1) {
+    p.sentAt = Date.now();
+    background('_repeat', p);
   }
+  trace('sound ' + (local ? 'start' : 'disabled'));
+  const sound = local ? playSound(cfg, step => trace('sound ' + step)).then(played => {
+    trace('sound ' + (played ? 'played' : 'fallback bell'));
+    return played;
+  }).catch(e => { trace('sound error ' + (e.code || e.name)); return false; }) : null;
+  if (local && cfg.desktopPopup) {
+    desktopPopup(body.title, body.message, p.target, p.channel, p.deliveryId);
+    result.popup = true;
+  } else trace('desktop disabled');
   [result.push, result.sound] = await Promise.all([sent, sound]);
   if (worker && result.push && !result.push.ok) reportFailure(result.push.error);
   return result;
@@ -221,7 +234,9 @@ const MCP_TOOL = {
 
 function runMcp(agent) {
   let buffer = '', client = '', initialized = false;
-  const registered = registeredName(agent);
+  // Desktop clients can omit clientInfo or advertise a generic MCP host.
+  // The registration is authoritative even when the handshake is ambiguous.
+  const registered = !agent && process.env.ALEKTOR_MCP_SOURCE === 'claude-chat' ? 'Claude Desktop' : registeredName(agent);
   const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
@@ -265,7 +280,7 @@ function runMcp(agent) {
         // A self-test is never evidence that a host loaded the tool.
         if (initialized && client !== 'alektor-check') {
           if (/^[0-9a-f]{24}$/.test(agent)) observe(agent);
-          else if (/^claude([ -](ai|desktop|for desktop))?$/.test(client)) observe('desktop');
+          else if (registered === 'Claude Desktop' || /^claude([ -](ai|desktop|for desktop))?$/.test(client)) observe('desktop');
         }
         return send({ jsonrpc: '2.0', id, result: { tools: [MCP_TOOL] } });
       }

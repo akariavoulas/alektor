@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.0 — Unreleased
+
+- Register and repair the Windows Start menu shortcut for `Alektor.Notify` during setup and tray startup. Check for visible banner text and start a separate clickable, topmost card when Windows cannot confirm it.
+- Trace each local delivery in `~/.alektor/alektor.log` without recording message contents, task URLs or topics.
+- Mark Claude Desktop MCP calls as Chat. Always send an HTTPS destination in ntfy Click, X-Click and Open, including retries. Use the exact task when supplied, then recent Claude chats or the relevant agent home.
+- Start the HTTP timeout and approval repeat interval at dispatch, after the first HTTP client initialization.
+
 ## 2.3.0 — Unreleased
 
 - Restart Claude Desktop automatically after one bilingual warning on Windows. Request a graceful close before ending only verified Desktop processes for the current user session. Keep the CLI and unrelated processes running.

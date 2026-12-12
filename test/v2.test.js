@@ -85,7 +85,7 @@ test('link selection uses real session URLs and rejects unsafe actions', () => {
   for (const unsafe of ['javascript:evil', 'command:run', 'file:///path', 'https://x\ny', 'https://u:pw@test', 'bad']) {
     assert.equal(safeLink(unsafe), undefined);
   }
-  assert.equal(alertBody({}, { event: 'done' }).click, undefined);
+  assert.equal(alertBody({}, { event: 'done' }).click, 'https://github.com/akariavoulas/alektor');
   assert.match(alertBody({ language: 'el' }, { event: 'done', seconds: 3700 }).message, /διάρκεια 1h 1m/);
 });
 

@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
-const { home, safeLink, disabled, reportFailure } = require('./alerts.cjs');
+const { home, safeLink, disabled, logStep, reportFailure } = require('./alerts.cjs');
 const script = path.join(home, 'alektor.js');
 
 /** Build a small WAV file with N short "tik" beeps. */
@@ -45,16 +45,20 @@ function buildBeepWav(beeps, freq, volume) {
 }
 
 function run(command, args, opts = {}) {
+  const { trace, ...options } = opts;
   return new Promise(resolve => {
-    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 20000, ...opts });
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 20000, ...options });
     let output = '';
     child.stdout.on('data', chunk => output += chunk);
-    child.on('error', () => resolve(null));
-    child.on('close', code => resolve(code === 0 ? output.trim() : null));
+    child.on('error', e => { trace?.('spawn error ' + e.code); resolve(null); });
+    child.on('close', (code, signal) => {
+      if (code !== 0) trace?.('worker failed ' + (signal || code));
+      resolve(code === 0 ? output.trim() : null);
+    });
   });
 }
 
-async function playSound(cfg) {
+async function playSound(cfg, trace) {
   const file = path.join(os.tmpdir(), 'alektor-' + crypto.randomUUID() + '.wav');
   const wav = buildBeepWav(cfg.beeps, cfg.beepFrequency, cfg.beepVolume);
   await fs.promises.writeFile(file, wav, { mode: 0o600, flag: 'wx' });
@@ -64,7 +68,7 @@ async function playSound(cfg) {
         "(New-Object System.Media.SoundPlayer '" + file.replace(/'/g, "''") + "').PlaySync()"]]
       : process.platform === 'darwin' ? [['afplay', file]]
         : [['paplay', file], ['pw-play', file], ['aplay', '-q', file], ['ffplay', '-nodisp', '-autoexit', '-loglevel', 'quiet', file]];
-    for (const [command, ...args] of players) if (await run(command, args) !== null) return true;
+    for (const [command, ...args] of players) if (await run(command, args, { trace }) !== null) return true;
     try {
       // Detached hooks have no stderr. Use the controlling terminal if available.
       const fd = process.stderr.isTTY ? process.stderr.fd : fs.openSync(process.platform === 'win32' ? 'CONOUT$' : '/dev/tty', 'w');
@@ -79,16 +83,23 @@ const powershell = (name, ...args) => ['-STA', '-NoProfile', '-NonInteractive', 
   '-File', path.join(__dirname, name + '.ps1'), ...args];
 const pending = path.join(home, 'open');
 
-function desktopPopup(title, message, target, channel) {
-  // A slow notification daemon must not keep CLI or MCP responses waiting.
+function desktopPopup(title, message, target, channel, deliveryId) {
+  const clean = text => String(text).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ' ');
+  const label = target?.app && !String(title).includes(target.app) ? target.app + ' · ' : '';
+  const data = { title: clean(label + title).slice(0, 180), message: clean(message), target, channel, deliveryId };
+  logStep('desktop dispatch ' + process.platform, deliveryId);
+  if (process.platform === 'win32') {
+    // Don't depend on a second detached Node process, or its stdin pipe,
+    // surviving inside the MCP host. The request never waits for the UI.
+    showPopup(data).catch(e => logStep('desktop error ' + (e.code || e.name), deliveryId));
+    return;
+  }
   const child = spawn(process.execPath, [path.join(__dirname, 'desktop.js')], {
     stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true,
   });
-  child.on('error', () => {});
-  child.stdin.on('error', () => {});
-  const clean = text => String(text).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ' ');
-  const label = target?.app && !String(title).includes(target.app) ? target.app + ' · ' : '';
-  child.stdin.end(JSON.stringify({ title: clean(label + title).slice(0, 180), message: clean(message), target, channel }));
+  child.on('error', e => logStep('desktop worker error ' + e.code, deliveryId));
+  child.stdin.on('error', e => logStep('desktop pipe error ' + e.code, deliveryId));
+  child.stdin.end(JSON.stringify(data));
   child.unref();
 }
 
@@ -114,7 +125,8 @@ async function activate(uri) {
   try {
     target = JSON.parse(fs.readFileSync(file, 'utf8'));
     fs.unlinkSync(file);
-  } catch { return; }
+  } catch (e) { logStep('activation error ' + (e.code || e.name)); return; }
+  logStep('desktop activation', target.deliveryId);
   await focus(target);
 }
 
@@ -127,8 +139,9 @@ async function focus(target) {
   const homeUrl = safeLink(target.homeUrl)?.startsWith('https:') ? safeLink(target.homeUrl) : undefined;
   const { pid, windowTitle, app } = target;
   if (process.platform === 'win32') {
-    await run('powershell.exe', powershell('toast', 'Focus'), {
-      env: { ...process.env, ALEKTOR_ACTIVATE: JSON.stringify({ ...target, desktopUrl: url, homeUrl }) },
+    await run(windowsShell(), powershell('toast', 'Focus'), {
+      trace: step => logStep('activation ' + step, target.deliveryId),
+      env: { ...process.env, ALEKTOR_DELIVERY_ID: target.deliveryId || '-', ALEKTOR_ACTIVATE: JSON.stringify({ ...target, desktopUrl: url, homeUrl }) },
     });
   } else if (process.platform === 'darwin') {
     // All dynamic strings are argv, never AppleScript source.
@@ -178,17 +191,46 @@ async function focus(target) {
   }
 }
 
-async function showPopup({ title, message, target, channel }) {
+function windowsShell() {
+  return process.env.SystemRoot
+    ? path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+    : 'powershell.exe';
+}
+
+function launchCard(env, trace) {
+  const child = spawn(windowsShell(), powershell('toast', 'Card'), {
+    env, stdio: 'ignore', windowsHide: true, detached: true,
+  });
+  child.once('spawn', () => trace('card process launched'));
+  child.once('error', e => trace('card process error ' + e.code));
+  child.once('exit', code => { if (code) trace('card process exit ' + code); });
+  child.unref();
+}
+
+async function windowsPopup({ title, message, target, channel, deliveryId }, invoke = run, fallback = launchCard) {
+  const trace = step => logStep('desktop ' + step, deliveryId);
+  const uri = saveActivation({ ...target, deliveryId });
+  const env = { ...process.env, ALEKTOR_TOAST: JSON.stringify({ title, message, uri, target: { ...target, deliveryId } }),
+    ALEKTOR_TARGET_FILE: path.join(pending, uri.split(':')[1]), ALEKTOR_DELIVERY_ID: deliveryId || '-',
+    ALEKTOR_NODE: process.execPath, ALEKTOR_CLI: path.join(__dirname, 'alektor.js') };
+  trace('toast request');
+  // A separate watchdog covers WinRT exceptions, silent suppression, a
+  // hung UI Automation provider, or a worker dying before returning status.
+  let status;
+  try {
+    status = await invoke(windowsShell(), powershell('toast', 'Show'), { env, timeout: 4500, trace });
+  } catch (e) { trace('toast error ' + (e.code || e.name)); }
+  if (status === 'banner-visible') return trace('banner confirmed');
+  if (!fs.existsSync(env.ALEKTOR_TARGET_FILE)) return trace('already activated');
+  if (disabled(channel)) return trace('muted before card');
+  trace('banner unconfirmed, starting independent card');
+  fallback(env, trace);
+}
+
+async function showPopup({ title, message, target, channel, deliveryId }) {
   if (disabled(channel)) return;
   if (process.platform === 'win32') {
-    const uri = saveActivation(target);
-    const shown = await run('powershell.exe', powershell('toast', 'Show'), {
-      env: { ...process.env, ALEKTOR_TOAST: JSON.stringify({ title, message, uri, target }),
-        ALEKTOR_TARGET_FILE: path.join(pending, uri.split(':')[1]),
-        ALEKTOR_NODE: process.execPath, ALEKTOR_CLI: path.join(__dirname, 'alektor.js') },
-      timeout: 30000,
-    });
-    if (shown === null) reportFailure('Windows could not show the toast or clickable fallback.');
+    return windowsPopup({ title, message, target, channel, deliveryId });
   } else if (process.platform === 'darwin') {
     const args = ['-title', title, '-message', message, '-group', crypto.randomUUID()];
     // Route clicks through the same foreground check as the native fallback.
@@ -248,4 +290,4 @@ if (require.main === module) {
   process.stdin.on('end', () => showPopup(JSON.parse(data)).catch(() => reportFailure('Desktop notification failed.')));
 }
 
-module.exports = { playSound, buildBeepWav, desktopPopup, desktopInstall, activate, focus, saveActivation, showPopup, shortcut };
+module.exports = { windowsPopup, playSound, buildBeepWav, desktopPopup, desktopInstall, activate, focus, saveActivation, showPopup, shortcut };

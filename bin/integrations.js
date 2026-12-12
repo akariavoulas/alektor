@@ -12,7 +12,7 @@ const { home, claudeEvents, setEnabled } = require('./alerts.cjs');
 const user = os.homedir();
 const script = path.join(home, 'alektor.js');
 const assets = ['alektor.js', 'alerts.cjs', 'desktop.js', 'integrations.js', 'windows.ps1',
-  'settings.js', 'discovery.js', 'connections.js', 'claude.js', 'claude.ps1', 'toast.ps1', 'notification.jxa'];
+  'AlektorShortcut.cs', 'delivery.ps1', 'settings.js', 'discovery.js', 'connections.js', 'claude.js', 'claude.ps1', 'toast.ps1', 'notification.jxa'];
 const fwd = p => p.replace(/\\/g, '/');
 const mcpEntry = () => ({ command: fwd(process.execPath), args: [fwd(script), 'mcp'] });
 const codexSettings = hooksFile => path.join(path.dirname(hooksFile), 'config.toml');
@@ -131,7 +131,7 @@ function probe(args) {
   return replies.some(r => r.id === 1 && r.result?.serverInfo?.name === 'alektor')
     && replies.some(r => r.id === 2 && r.result?.tools?.some(tool => tool.name === 'notify_user'));
 }
-const desktopEntry = { command: process.execPath, args: [script, 'mcp'] };
+const desktopEntry = { command: process.execPath, args: [script, 'mcp'], env: { ALEKTOR_MCP_SOURCE: 'claude-chat' } };
 function entryFor({ name, file, extra }) {
   if (name === desktop) return desktopEntry;
   const entry = mcpEntry();
@@ -155,6 +155,7 @@ function mcpPlan(client, enabled = true) {
   const current = data[key]?.alektor;
   if (current !== undefined && !ownMcp(current)) throw new Error('Existing alektor entry kept in ' + file);
   const desired = enabled ? { ...current, ...expected } : undefined;
+  if (enabled && name === desktop) desired.env = { ...current?.env, ...expected.env };
   let updated = patch(text, file, [key, 'alektor'], desired, jsonc);
   if (JSON.stringify(current) === JSON.stringify(desired)) return;
   // Older clients expect BOM-free JSON. Their original backup keeps the BOM.

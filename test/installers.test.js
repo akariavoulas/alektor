@@ -14,6 +14,7 @@ test('outputs include an NSIS executable and self-contained Bash installers', ()
   const exe = fs.readFileSync(path.join(dist, 'Alektor-Setup.exe'));
   assert.equal(exe.subarray(0, 2).toString(), 'MZ');
   assert.ok(exe.includes('NullsoftInst'));
+  assert.ok(exe.includes(Buffer.from(require('../package.json').version + '\0', 'utf16le')), 'Windows version resource');
   for (const [file, system] of [['Alektor.command', 'Darwin'], ['alektor-linux.sh', 'Linux']]) {
     const script = read(path.join(dist, file));
     assert.ok(script.includes(system));

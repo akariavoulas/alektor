@@ -9,6 +9,16 @@ const home = path.join(os.homedir(), '.alektor');
 const sessions = path.join(home, 'sessions');
 const offFile = path.join(home, 'off');
 
+// Log controlled status codes, never an alert, link, topic or activation token.
+function logStep(step, id = '-') {
+  try {
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    const file = path.join(home, 'alektor.log');
+    if (fs.statSync(file, { throwIfNoEntry: false })?.size >= 1024 * 1024) fs.renameSync(file, file + '.1');
+    fs.appendFileSync(file, new Date().toISOString() + ' [' + id + '] ' + step + '\n', { mode: 0o600 });
+  } catch { /* Logging must never prevent an alert. */ }
+}
+
 const muted = { chat: path.join(home, 'off-chat'), code: path.join(home, 'off-code') };
 
 function disabled(channel) {
@@ -91,17 +101,20 @@ function safeLink(value) {
 
 function webLink(value) {
   const url = safeLink(value);
-  return url?.startsWith('https:') ? url : undefined;
+  if (!url?.startsWith('https:')) return;
+  if (/(^|\.)ntfy\.sh\.?$/i.test(new URL(url).hostname)) return;
+  return url;
 }
+const defaultHome = 'https://github.com/akariavoulas/alektor';
 const destinations = {
-  chat: ['Claude', 'https://claude.ai/'],
+  chat: ['Claude', 'https://claude.ai/recents'],
   claude: ['Claude', 'https://claude.ai/code'],
   codex: ['Codex', 'https://chatgpt.com/codex'],
   gemini: ['Terminal', 'https://gemini.google.com/app'],
-  cursor: ['Cursor', 'https://cursor.com/agents'],
+  cursor: ['Cursor', 'https://cursor.com/'],
   windsurf: ['Windsurf', 'https://windsurf.com/'],
   copilot: ['Code', 'https://github.com/copilot'],
-  vscode: ['Code', 'https://vscode.dev/'],
+  vscode: ['Code', 'https://code.visualstudio.com/'],
   grok: ['Terminal', 'https://grok.com/'],
   qwen: ['Terminal', 'https://chat.qwen.ai/'],
   kiro: ['Kiro', 'https://kiro.dev/'],
@@ -116,7 +129,8 @@ function source(agent, mcp) {
   if (name.includes('claude') || name.includes('cowork')) {
     return name.includes('claudecode') || (!mcp && name === 'claude') ? 'claude' : 'chat';
   }
-  if (/cline|roocode|kilocode|vscodium/.test(name)) return 'vscode';
+  if (name.includes('chatgpt')) return 'codex';
+  if (/cline|roocode|kilocode|vscodium|vscode|visualstudiocode/.test(name)) return 'vscode';
   return Object.keys(destinations).find(key => key !== 'chat' && name.includes(key));
 }
 
@@ -132,7 +146,7 @@ function target(input = {}, agent = '', env = process.env, mcp = false) {
   const host = source(agent, mcp) || source(input.client || input.agent || '', mcp);
   const links = [
     input.session_url, input.sessionUrl, input['session-url'], input.task_url, input.taskUrl, input['task-url'],
-    input.thread_url, input.threadUrl, input['thread-url'], input.chat_url, input.chatUrl, input.conversation_url,
+    input.thread_url, input.threadUrl, input['thread-url'], input.chat_url, input.chatUrl, input.conversation_url, input.conversationUrl,
     input.session?.url, input.thread?.url, input.task?.url, input.chat?.url, input.conversation?.url,
     input.url, env.ALEKTOR_URL,
   ];
@@ -143,29 +157,36 @@ function target(input = {}, agent = '', env = process.env, mcp = false) {
   }
   if ((!agent && !host) || host === 'codex') links.push(env.CODEX_TASK_URL, env.CODEX_THREAD_URL, env.CODEX_SESSION_URL);
   const valid = links.map(safeLink).filter(Boolean);
-  const url = valid.find(s => s.startsWith('https:'));
+  const url = valid.find(webLink);
+  // Desktop Chat may inherit environment variables from the terminal that
+  // launched it. An unrelated editor must not override its conversation.
+  const inherited = host === 'chat' ? [] : [env.VSCODE_URI, env.VSCODE_URL, env.TERMINAL_SESSION_URL, env.TERMINAL_URI];
   let local = [input.desktop_url, input.vscode_uri, input.vscode_url, input.terminal_uri, input.terminal_url,
-    input.terminal_session_url, env.VSCODE_URI, env.VSCODE_URL, env.TERMINAL_SESSION_URL, env.TERMINAL_URI]
-    .map(safeLink).find(Boolean) || valid.find(s => !s.startsWith('https:'));
+    input.terminal_session_url, ...inherited]
+    .map(safeLink).find(s => s && (!s.startsWith('https:') || webLink(s))) || valid.find(s => !s.startsWith('https:'));
   // Codex PermissionRequest calls this session_id. Legacy notify calls it thread-id.
   const id = input['thread-id'] || input.thread_id || input.threadId || input.thread?.id
     || (agent === 'codex-hook' && input.session_id) || env.CODEX_THREAD_ID;
   if (!local && !url && host === 'codex' && typeof id === 'string' && threadId.test(id)) local = 'codex://threads/' + id;
-  const pid = Number(input.window_pid || input.terminal_pid || input.vscode_pid || env.VSCODE_PID || env.ALEKTOR_WINDOW_PID || process.ppid);
+  const pid = Number(input.window_pid || input.terminal_pid || input.vscode_pid || (host !== 'chat' && env.VSCODE_PID) || env.ALEKTOR_WINDOW_PID || process.ppid);
   const cwd = input.cwd || input.project_dir || input.workspace_folder || input.workspace?.path || env.CLAUDE_PROJECT_DIR;
   const project = typeof cwd === 'string' ? cwd.replace(/\\/g, '/').replace(/\/+$/, '') : '';
   const title = input.window_title || input.terminal_title || env.ALEKTOR_WINDOW_TITLE || project.split('/').pop();
   const client = String(input.client || agent).toLowerCase();
   const editor = local?.startsWith('vscode') || env.VSCODE_PID || env.TERM_PROGRAM === 'vscode' || /vs[ -]?code/.test(client);
   const [nativeApp, homeUrl] = destinations[host] || ['Terminal'];
-  const app = /cursor/.test(client) ? 'Cursor' : /windsurf/.test(client) ? 'Windsurf'
+  const app = host === 'chat' ? 'Claude' : /cursor/.test(client) ? 'Cursor' : /windsurf/.test(client) ? 'Windsurf'
     : editor ? (/insiders/.test(client) || local?.startsWith('vscode-insiders:') ? 'Code - Insiders' : 'Code')
       : env.WT_SESSION ? 'WindowsTerminal' : env.TERM_PROGRAM === 'iTerm.app' ? 'iTerm2'
         : env.TERM_PROGRAM || /copilot[ -]?cli/.test(client) ? 'Terminal' : nativeApp;
   const folder = !local && !url && ['Code', 'Code - Insiders'].includes(app) ? projectLink(project, app !== 'Code') : undefined;
   const result = { url, desktopUrl: local || url || folder, app, pid: Number.isSafeInteger(pid) && pid > 0 ? pid : undefined,
     windowTitle: typeof title === 'string' && title ? title.slice(0, 200) : undefined };
-  if (!url) result.homeUrl = homeUrl || webLink(env.ALEKTOR_HOME_URL) || webLink(input.home_url);
+  if (!url) {
+    result.homeUrl = homeUrl || webLink(env.ALEKTOR_HOME_URL) || webLink(input.home_url) || defaultHome;
+    // Keep local thread, editor and terminal links on the computer only.
+    result.desktopUrl ||= result.homeUrl;
+  }
   if (folder) result.projectLink = true;
   return result;
 }
@@ -180,12 +201,12 @@ function alertBody(cfg, p) {
   const priority = event === 'approval' ? 5 : 4;
   const tags = event === 'approval' ? ['warning', 'raising_hand'] : event === 'done' ? ['white_check_mark'] : ['bell'];
   const body = { topic: cfg.topic, title, message, priority, tags };
-  const click = webLink(p.target?.url) || webLink(p.target?.homeUrl);
-  if (click) {
-    body.click = click;
-    body.actions = [{ action: 'view', label: 'Open', url: click }];
-  }
-  return body;
+  return withClick(body, webLink(p.target?.url) || p.target?.homeUrl);
+}
+
+function withClick(body, destination) {
+  const click = webLink(destination) || defaultHome;
+  return { ...body, click, actions: [{ action: 'view', label: 'Open', url: click }] };
 }
 
 const timeoutMs = 1500;
@@ -195,7 +216,7 @@ function proxyPost(server, body) {
   return new Promise((resolve, reject) => {
     const args = ['-q', '-sS', '--max-time', String(timeoutMs / 1000), '--output', os.devNull,
       '--write-out', '%{http_code}', '-H', 'Content-Type: application/json'];
-    if (body.click) args.push('-H', 'X-Click: ' + body.click, '-H', 'Click: ' + body.click);
+    args.push('-H', 'X-Click: ' + body.click, '-H', 'Click: ' + body.click);
     const child = spawn('curl', [...args, '--data-binary', '@-', '--', server], { timeout: timeoutMs + 250 });
     let status = '', error = '';
     child.stdout.on('data', c => status += c);
@@ -214,31 +235,48 @@ function proxyPost(server, body) {
 async function post(server, body, cloud) {
   if (cloud && (process.env.HTTPS_PROXY || process.env.https_proxy)) return proxyPost(server, body);
   const headers = { 'Content-Type': 'application/json' };
-  if (body.click) headers['X-Click'] = headers.Click = body.click;
-  const res = await fetch(server, {
-    method: 'POST', headers, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
+  headers['X-Click'] = headers.Click = body.click;
+  const controller = new AbortController();
+  const request = fetch(server, {
+    method: 'POST', headers, body: JSON.stringify(body), redirect: 'error', signal: controller.signal,
   });
-  await res.body?.cancel();
-  return res.status;
+  // Node loads its HTTP client synchronously on first use. Start the
+  // network budget after dispatch so startup can't cause a duplicate POST.
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await request;
+    await res.body?.cancel();
+    return res.status;
+  } finally { clearTimeout(timer); }
 }
 
-async function sendPush(cfg, body, channel) {
-  if (!cfg.topic) return { ok: false, error: 'Set ALEKTOR_TOPIC in the cloud environment or run alektor setup locally' };
+async function sendPush(cfg, body, channel, id) {
+  const trace = step => { if (!cfg.cloud) logStep('phone ' + step, id); };
+  // Enforce the invariant at the network boundary, including retries, tests
+  // and older callers passing a raw body without a target.
+  body = withClick(body, body.click);
+  if (!cfg.topic) {
+    trace('error no topic');
+    return { ok: false, error: 'Set ALEKTOR_TOPIC in the cloud environment or run alektor setup locally' };
+  }
   let server;
   try {
     server = new URL(cfg.ntfyServer);
     if (server.username || server.password || !(cfg.cloud ? ['https:'] : ['https:', 'http:']).includes(server.protocol)) throw new Error();
   } catch {
+    trace('error invalid server');
     return { ok: false, error: 'Invalid ntfy server. Use an HTTPS URL without credentials.' };
   }
   let status;
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (disabled(channel)) return null;
+    if (disabled(channel)) { trace('muted'); return null; }
+    trace('attempt ' + (attempt + 1) + ' Click=' + (body.click === defaultHome ? 'default' : 'https'));
     try {
       status = await post(server.href.replace(/\/+$/, ''), body, cfg.cloud);
+      trace('HTTP ' + status);
       if (status >= 200 && status < 300) return { ok: true };
       if (status < 500 && status !== 408) break;
-    } catch { status = 0; }
+    } catch (e) { trace('error ' + (e.cause?.code || e.name)); status = 0; }
   }
   return { ok: false, error: server.host + (status ? ' HTTP ' + status : ' unreachable or timed out') +
     '. Check network blocks, proxy and server permissions. Allow HTTPS to ' + server.hostname +
@@ -254,11 +292,14 @@ function repeatCount(cfg, p) {
 async function pushSeries(cfg, p, body, start = 0) {
   const gap = Math.max(1, Number(cfg.repeatGapSeconds) || 1) * 1000;
   const count = repeatCount(cfg, p);
-  const results = await Promise.all(Array.from({ length: count - start }, async (_, index) => {
-    const delay = (index + start) * gap - (Date.now() - (p.sentAt || Date.now()));
-    if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
-    return sendPush(cfg, body, p.channel);
-  }));
+  const send = () => sendPush(cfg, body, p.channel, p.deliveryId);
+  const pending = start ? [] : [send()];
+  const sentAt = p.sentAt || Date.now();
+  for (let i = Math.max(start, 1); i < count; i++) {
+    const delay = Math.max(0, sentAt + i * gap - Date.now());
+    pending.push(new Promise(resolve => setTimeout(resolve, delay)).then(send));
+  }
+  const results = await Promise.all(pending);
   return results.find(r => r && !r.ok) || results[0];
 }
 
@@ -361,5 +402,5 @@ if (require.main === module) {
     if (test) process.exitCode = 1;
   });
 }
-module.exports = { home, TEXTS, t, disabled, setEnabled, safeLink, target, alertBody, sendPush,
+module.exports = { home, logStep, TEXTS, t, disabled, setEnabled, safeLink, target, alertBody, sendPush,
   pushSeries, repeatCount, claudeEvent, claudeEvents, reportFailure, cloudHook };

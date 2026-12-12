@@ -26,21 +26,21 @@ function home(t) {
 
 test('phone app fallbacks with no usable HTTPS link and no invented session from a local UUID', () => {
   for (const [agent, address] of [
-    ['Claude Desktop', 'https://claude.ai/'], ['claude-ai', 'https://claude.ai/'], ['Cowork', 'https://claude.ai/'],
+    ['Claude Desktop', 'https://claude.ai/recents'], ['claude-ai', 'https://claude.ai/recents'], ['Cowork', 'https://claude.ai/recents'],
     ['claude', 'https://claude.ai/code'], ['codex', codex], ['OpenAI Codex', codex], ['codex-hook', codex],
-    ['cursor', 'https://cursor.com/agents'], ['Windsurf', 'https://windsurf.com/'], ['Grok Build', 'https://grok.com/'],
-    ['Gemini CLI', 'https://gemini.google.com/app'], ['VS Code / Copilot', 'https://github.com/copilot'],
-    ['Copilot CLI', 'https://github.com/copilot'], ['vscode', 'https://vscode.dev/'],
+    ['cursor', 'https://cursor.com/'], ['Windsurf', 'https://windsurf.com/'], ['Grok Build', 'https://grok.com/'],
+    ['Gemini CLI', 'https://gemini.google.com/app'], ['VS Code / Copilot', 'https://code.visualstudio.com/'],
+    ['Copilot CLI', 'https://github.com/copilot'], ['vscode', 'https://code.visualstudio.com/'],
   ]) {
     const result = body(target({ session_id: id, url: 'javascript:alert(1)' }, agent, {}));
     assert.equal(result.click, address, agent);
     assert.deepEqual(result.actions, [{ action: 'view', label: 'Open', url: address }]);
   }
-  assert.equal(body(target({}, 'Claude', {}, true)).click, 'https://claude.ai/');
-  assert.equal(body(target({ client: 'Cursor' }, 'generic', {})).click, 'https://cursor.com/agents');
+  assert.equal(body(target({}, 'Claude', {}, true)).click, 'https://claude.ai/recents');
+  assert.equal(body(target({ client: 'Cursor' }, 'generic', {})).click, 'https://cursor.com/');
   assert.equal(body(target({ home_url: 'https://example.org/' }, 'new client', {})).click, 'https://example.org/');
   assert.equal(body(target({}, 'new client', { ALEKTOR_HOME_URL: 'https://example.org/' })).click, 'https://example.org/');
-  assert.equal(body(target({ url: 'file:///home/secret' }, 'unknown', {})).click, undefined);
+  assert.equal(body(target({ url: 'file:///home/secret' }, 'unknown', {})).click, 'https://github.com/akariavoulas/alektor');
 });
 
 test('host URLs win over home pages, local links and environment fallbacks stay separate', () => {
@@ -71,7 +71,7 @@ test('Codex thread links accept canonical thread IDs and never cross into the ph
   }
   const url = codex + '/tasks/task_abc';
   assert.equal(target({ task_url: url, thread_id: id }, 'codex', {}).desktopUrl, url);
-  assert.equal(target({ thread_id: 'local' }, 'codex', {}).desktopUrl, undefined);
+  assert.equal(target({ thread_id: 'local' }, 'codex', {}).desktopUrl, codex);
   for (const value of [desktop + '?tool=foo', desktop + '#fragment', desktop + '/extra', 'codex://new/', 'codex://threads/abc',
     'vscode://chat-plugin/install?source=other', 'javascript:bad', 'iterm2://run/foo', 'file:///tmp/session']) {
     assert.equal(safeLink(value), undefined, value);
@@ -93,8 +93,8 @@ test('derive the originating project from hook input, without leaking private pa
   assert.equal(terminal.app, 'WindowsTerminal');
   assert.equal(terminal.windowTitle, 'project');
   assert.equal(terminal.pid, 789);
-  assert.equal(terminal.desktopUrl, undefined);
-  assert.equal(target({ cwd: '//server/share' }, 'vscode', {}).desktopUrl, undefined);
+  assert.equal(terminal.desktopUrl, 'https://gemini.google.com/app');
+  assert.equal(target({ cwd: '//server/share' }, 'vscode', {}).desktopUrl, 'https://code.visualstudio.com/');
 });
 
 test('real MCP and hook delivery send text, Click, X-Click and Open to ntfy', { timeout: 20000 }, async t => {
@@ -129,7 +129,7 @@ test('real MCP and hook delivery send text, Click, X-Click and Open to ntfy', { 
       { id: 1, method: 'initialize', params: { clientInfo: { name: 'Claude Desktop' } } },
       { id: 2, method: 'tools/call', params: { name: 'notify_user', arguments: { event: 'done', message: 'Έτοιμο', url } } },
     ];
-    await send(['mcp'], messages.map(m => JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n').join(''), url || 'https://claude.ai/');
+    await send(['mcp'], messages.map(m => JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n').join(''), url || 'https://claude.ai/recents');
   }
   await send(['hook', 'codex', JSON.stringify({ 'thread-id': id, cwd: '/home/secret' })], '', codex);
   await send(['hook', 'gemini'], '{"hook_event_name":"AfterAgent"}', 'https://gemini.google.com/app');

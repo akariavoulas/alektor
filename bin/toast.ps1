@@ -1,5 +1,11 @@
-param([ValidateSet('Show','Focus')]$Action)
+param([ValidateSet('Show','Focus','Card')]$Action)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'delivery.ps1')
+trap {
+    Write-AlektorLog "Windows worker $Action failed" $_
+    exit 1
+}
+Write-AlektorLog "Windows worker $Action started"
 $Session = (Get-Process -Id $PID).SessionId
 
 function Find-AlektorWindow($Target) {
@@ -51,12 +57,15 @@ function Open-AlektorTarget($Target) {
         try {
             Start-Process -FilePath $Target.desktopUrl
             return
-        } catch { if ($Window) { return } }
+        } catch { Write-AlektorLog 'desktop link failed' $_; if ($Window) { return } }
     }
     if (!$Window -and $Target.homeUrl) { Start-Process -FilePath $Target.homeUrl }
 }
 if ($Action -eq 'Focus') {
-    Open-AlektorTarget ($env:ALEKTOR_ACTIVATE | ConvertFrom-Json)
+    try {
+        Open-AlektorTarget ($env:ALEKTOR_ACTIVATE | ConvertFrom-Json)
+        Write-AlektorLog 'desktop activation handled'
+    } catch { Write-AlektorLog 'desktop activation failed' $_; exit 1 }
     exit 0
 }
 
@@ -66,7 +75,15 @@ function Show-AlektorCard($Data) {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
 public class AlektorCard : System.Windows.Forms.Form {
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    public bool DisplayOnTop() {
+        // HWND_TOPMOST, SHOWWINDOW, NOACTIVATE, NOMOVE, NOSIZE.
+        return SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0053) && IsWindowVisible(Handle);
+    }
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override System.Windows.Forms.CreateParams CreateParams {
         get { var p = base.CreateParams; p.ExStyle |= 0x08000080; return p; }
@@ -81,11 +98,14 @@ public class AlektorCard : System.Windows.Forms.Form {
     $Form.ForeColor = [Drawing.Color]::White
     $Form.StartPosition = 'Manual'
     $Form.ClientSize = New-Object Drawing.Size(396,146)
-    $Area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $Area = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
     $Form.Location = New-Object Drawing.Point(($Area.Right - $Form.Width - 16),($Area.Bottom - $Form.Height - 16))
     $Open = {
+        Write-AlektorLog 'card clicked'
         $Form.Hide()
-        Start-Process -FilePath $env:ALEKTOR_NODE -WindowStyle Hidden -ArgumentList ('"' + $env:ALEKTOR_CLI + '" _open ' + $Data.uri)
+        try {
+            Start-Process -FilePath $env:ALEKTOR_NODE -WindowStyle Hidden -ArgumentList ('"' + $env:ALEKTOR_CLI + '" _open ' + $Data.uri)
+        } catch { Write-AlektorLog 'card activation failed' $_ }
         $Form.Close()
     }
     $Form.Add_Click($Open)
@@ -113,15 +133,79 @@ public class AlektorCard : System.Windows.Forms.Form {
     $Form.Controls.Add($Dismiss)
     $Timer = New-Object Windows.Forms.Timer
     $Timer.Interval = 12000
-    $Timer.Add_Tick({ $Form.Close() })
-    $Timer.Start()
-    try { [Windows.Forms.Application]::Run($Form) }
-    finally { $Timer.Dispose(); $Form.Dispose() }
+    $Timer.Add_Tick({ Write-AlektorLog 'card expired'; $Form.Close() })
+    try {
+        $Form.Show()
+        if (!$Form.DisplayOnTop()) { throw 'Windows did not show the card' }
+        $Form.Refresh()
+        Write-AlektorLog 'card visible and topmost'
+        $Timer.Start()
+        while ($Form.Visible) {
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 40
+        }
+    } finally { $Timer.Dispose(); $Form.Dispose() }
+}
+
+function Test-AlektorVisibleText($Element) {
+    if (!$Element) { return $false }
+    $Current = $Element.Current
+    $Rect = $Current.BoundingRectangle
+    return !$Current.IsOffscreen -and !$Rect.IsEmpty -and $Rect.Width -gt 0 -and $Rect.Height -gt 0
+}
+
+function Test-AlektorBanner($Data) {
+    # History confirms acceptance only. Look for actual, on-screen text in
+    # a visible Windows shell surface, never in the originating chat window.
+    $Desktop = [Windows.Automation.AutomationElement]::RootElement
+    $Visible = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+    $Title = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Data.title)
+    $Message = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Data.message)
+    $Hosts = @(Get-Process -Name ShellExperienceHost,ShellHost,explorer -ErrorAction SilentlyContinue |
+        Where-Object SessionId -EQ $Session | Select-Object -ExpandProperty Id)
+    foreach ($Surface in $Desktop.FindAll([Windows.Automation.TreeScope]::Children, $Visible)) {
+        if ($Hosts -notcontains $Surface.Current.ProcessId) { continue }
+        $Scope = [Windows.Automation.TreeScope]::Descendants
+        $Heading = $Surface.FindFirst($Scope, $Title)
+        if (!(Test-AlektorVisibleText $Heading)) { continue }
+        $Body = $Surface.FindFirst($Scope, $Message)
+        if (Test-AlektorVisibleText $Body) { return $true }
+    }
+    return $false
+}
+
+function Confirm-AlektorBanner($Data) {
+    for ($i = 0; $i -lt 4; $i++) {
+        Start-Sleep -Milliseconds 200
+        if (!(Test-Path -LiteralPath $env:ALEKTOR_TARGET_FILE)) { return }
+        if (Test-AlektorBanner $Data) {
+            Write-AlektorLog 'toast text visible'
+            return 'banner-visible'
+        }
+    }
+    Write-AlektorLog 'toast text not confirmed'
 }
 
 $Data = $env:ALEKTOR_TOAST | ConvertFrom-Json
 $Uri = $Data.uri
 if ($Uri -notmatch '^alektor-open:[a-f0-9]{32}$') { throw 'Invalid activation token' }
+if ($Action -eq 'Card') {
+    if (!(Test-Path -LiteralPath $env:ALEKTOR_TARGET_FILE)) { return }
+    try {
+        Show-AlektorCard $Data
+    } catch {
+        Write-AlektorLog 'card failed, trying native dialog' $_
+        # A final, independent path if WinForms or its C# helper fails.
+        try {
+            $Shell = New-Object -ComObject WScript.Shell
+            $Answer = $Shell.Popup($Data.message, 15, $Data.title, 0x40041)
+            Write-AlektorLog 'native dialog closed'
+            if ($Answer -eq 1) { & $env:ALEKTOR_NODE $env:ALEKTOR_CLI _open $Data.uri }
+        } catch { Write-AlektorLog 'native dialog failed' $_; exit 1 }
+    }
+    exit 0
+}
+
 # Remember the actual source window now. Short-lived hook parents are often
 # gone by the time the notification is clicked.
 try {
@@ -131,9 +215,13 @@ try {
         $Data.target | Add-Member -Force NoteProperty started $Window.StartTime.Ticks.ToString()
         [IO.File]::WriteAllText($env:ALEKTOR_TARGET_FILE, ($Data.target | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
     }
-} catch { } # The original target still works without a PID snapshot.
+    Write-AlektorLog "source window found=$([bool]$Window)"
+} catch { Write-AlektorLog 'source window snapshot failed' $_ }
 try {
-    if (!(Test-Path 'HKCU:\Software\Classes\alektor-open')) { throw 'No activation handler' }
+    if (!(Test-Path 'HKCU:\Software\Classes\alektor-open')) {
+        Write-AlektorLog 'activation handler absent'
+        return
+    }
     [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
     [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
     [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
@@ -150,15 +238,19 @@ try {
     $Toast = [Windows.UI.Notifications.ToastNotification]::new($Xml)
     $Toast.Tag = $Uri.Substring(13,16)
     $Notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Alektor.Notify')
-    if ($Notifier.Setting.ToString() -ne 'Enabled') { throw 'Toast unavailable' }
+    Write-AlektorLog "Alektor.Notify setting=$($Notifier.Setting)"
+    if ($Notifier.Setting.ToString() -ne 'Enabled') { return }
+    $Toast.SuppressPopup = $false
     $Notifier.Show($Toast)
-    for ($i = 0; $i -lt 4; $i++) {
-        Start-Sleep -Milliseconds 250
-        if (!(Test-Path -LiteralPath $env:ALEKTOR_TARGET_FILE)) { return }
+    Write-AlektorLog 'toast submitted'
+    try {
         $History = [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('Alektor.Notify')
-        if ($History | Where-Object Tag -EQ $Toast.Tag) { return }
-    }
-    throw 'Windows did not retain this notification'
+        $Accepted = [bool]($History | Where-Object Tag -EQ $Toast.Tag)
+        Write-AlektorLog "toast present in history=$Accepted"
+    } catch { Write-AlektorLog 'toast history unavailable' $_ }
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    Confirm-AlektorBanner $Data
 } catch {
-    if (Test-Path -LiteralPath $env:ALEKTOR_TARGET_FILE) { Show-AlektorCard $Data }
+    Write-AlektorLog 'toast display or visibility check failed' $_
+    # No success marker. Node will start the independent topmost card.
 }

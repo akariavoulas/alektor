@@ -7,6 +7,7 @@ if ($Action -eq 'Open') {
     if ($Uri -cmatch '^alektor-open:[a-f0-9]{32}$') { & $Node $Cli _open $Uri }
     exit 0
 }
+. (Join-Path $PSScriptRoot 'delivery.ps1')
 $Off = Join-Path $Root 'off'
 $Protocol = 'HKCU:\Software\Classes\alektor-open'
 $App = 'HKCU:\Software\Classes\AppUserModelId\Alektor.Notify'
@@ -20,6 +21,36 @@ function New-AlektorShortcut($File, $Mode, $Scope) {
     if ($Scope) { $Link.Arguments += ' ' + $Scope }
     $Link.WindowStyle = 7
     $Link.Save()
+}
+$AppShortcut = Join-Path $Menus 'Alektor.lnk'
+function Repair-AlektorShortcut {
+    if (!(Test-Path -LiteralPath $AppShortcut -PathType Leaf)) {
+        New-AlektorShortcut $AppShortcut 'Tray'
+        Write-AlektorLog 'Start menu shortcut created'
+    }
+    if (!('AlektorShortcut' -as [type])) { Add-Type -Path (Join-Path $Root 'AlektorShortcut.cs') }
+    if (![AlektorShortcut]::Check($AppShortcut, $true)) { throw 'AppUserModelID verification failed' }
+    Write-AlektorLog 'System.AppUserModel.ID Alektor.Notify verified'
+}
+function Repair-AlektorNotifications {
+    try {
+        New-Item -Path $Protocol -Force | Out-Null
+        Set-Item $Protocol -Value 'URL:Alektor'
+        New-ItemProperty $Protocol -Name 'URL Protocol' -Value '' -Force | Out-Null
+        New-Item "$Protocol\shell\open\command" -Force | Out-Null
+        $Handler = '"' + (Join-Path $PSHOME 'powershell.exe') + '" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "'
+        $Handler += (Join-Path $Root 'windows.ps1') + '" -Action Open -Node "' + $Node + '" -Uri "%1"'
+        Set-Item "$Protocol\shell\open\command" -Value $Handler
+        New-Item $App -Force | Out-Null
+        New-ItemProperty $App -Name 'DisplayName' -Value 'Alektor' -Force | Out-Null
+        New-ItemProperty $App -Name 'ShowInSettings' -PropertyType DWord -Value 1 -Force | Out-Null
+        Write-AlektorLog 'toast registry and activation handler ready'
+    } catch { Write-AlektorLog 'toast registry failed' $_ }
+    try { Repair-AlektorShortcut }
+    catch {
+        # The card remains usable if local policy prevents shell registration.
+        Write-AlektorLog 'shortcut registration failed' $_
+    }
 }
 $Switches = @('Chat','Code')
 if ($Action -eq 'Install') {
@@ -38,16 +69,7 @@ if ($Action -eq 'Install') {
         }
     } catch [Threading.WaitHandleCannotBeOpenedException] {}
 
-    New-Item -Path $Protocol -Force | Out-Null
-    Set-Item $Protocol -Value 'URL:Alektor'
-    New-ItemProperty $Protocol -Name 'URL Protocol' -Value '' -Force | Out-Null
-    New-Item "$Protocol\shell\open\command" -Force | Out-Null
-    $Handler = '"' + (Join-Path $PSHOME 'powershell.exe') + '" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "'
-    $Handler += (Join-Path $Root 'windows.ps1') + '" -Action Open -Node "' + $Node + '" -Uri "%1"'
-    Set-Item "$Protocol\shell\open\command" -Value $Handler
-    New-Item $App -Force | Out-Null
-    New-ItemProperty $App -Name 'DisplayName' -Value 'Alektor' -Force | Out-Null
-    New-ItemProperty $App -Name 'ShowInSettings' -PropertyType DWord -Value 1 -Force | Out-Null
+    Repair-AlektorNotifications
     New-AlektorShortcut $Startup 'Tray'
     foreach ($Mode in 'on','off') {
         New-AlektorShortcut (Join-Path $Menus ('Alektor ' + $Mode.ToUpper() + '.lnk')) $Mode
@@ -60,7 +82,7 @@ if ($Action -eq 'Install') {
     exit 0
 }
 if ($Action -eq 'Remove') {
-    Remove-Item $Startup, (Join-Path $Menus 'Alektor ON.lnk'), (Join-Path $Menus 'Alektor OFF.lnk') -ErrorAction SilentlyContinue
+    Remove-Item $AppShortcut, $Startup, (Join-Path $Menus 'Alektor ON.lnk'), (Join-Path $Menus 'Alektor OFF.lnk') -ErrorAction SilentlyContinue
     foreach ($Switch in $Switches) {
         foreach ($Mode in 'ON','OFF') {
             Remove-Item (Join-Path $Menus "Alektor $Switch $Mode.lnk") -ErrorAction SilentlyContinue
@@ -77,6 +99,7 @@ if ($Action -ne 'Tray') {
 $NewInstance = $false
 $Mutex = New-Object Threading.Mutex($true, 'Local\AlektorTray', [ref]$NewInstance)
 if (-not $NewInstance) { exit 0 }
+Repair-AlektorNotifications
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type 'using System; using System.Runtime.InteropServices; public class AlektorIcon { [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h); }'
