@@ -163,12 +163,45 @@ function source(agent, mcp) {
   return Object.keys(destinations).find(key => key !== 'chat' && name.includes(key));
 }
 
+const editors = new Set(['Code', 'Code - Insiders', 'Cursor', 'Windsurf']);
+function projectFolder(value, env = process.env) {
+  if (typeof value !== 'string' || /[\x00-\x1f"]/.test(value)) return;
+  const normalize = s => path.posix.normalize(s.replace(/\\/g, '/')).replace(/\/+$/, '');
+  const dir = value.replace(/\\/g, '/');
+  const windows = /^[a-z]:\//i.test(dir);
+  if (windows ? /[:*?<>|]|[. ](?:\/|$)/.test(dir.slice(2)) : !/^\/[^/]/.test(dir)) return;
+  const project = normalize(dir);
+  if (!project || /^[a-z]:$/i.test(project)) return;
+  const homes = [env.USERPROFILE, env.HOME, os.homedir(), env.HOMEDRIVE && env.HOMEPATH && env.HOMEDRIVE + env.HOMEPATH];
+  if (homes.some(h => h && normalize(h).toLowerCase() === project.toLowerCase())) return;
+  return project;
+}
+
+function editorPath(link, env) {
+  try {
+    const url = new URL(link);
+    if (url.search || url.hash) return;
+    const dir = decodeURIComponent(url.pathname).replace(/^\/([a-z]:)/i, '$1');
+    return projectFolder(dir, env);
+  } catch { return; }
+}
+
 function projectLink(dir, insiders) {
-  if (!dir || !/^(?:[A-Za-z]:\/|\/)[^/]/.test(dir) || /[\x00-\x1f]/.test(dir)) return;
+  if (!dir) return;
   try {
     const encoded = dir.replace(/^\//, '').split('/').map(part => encodeURIComponent(part)).join('/').replace(/^([a-z])%3A/i, '$1:');
     return safeLink((insiders ? 'vscode-insiders' : 'vscode') + '://file/' + encoded + '/');
   } catch { return; }
+}
+
+// A local hook's session_id is usually a private UUID. Only Remote Control
+// and cloud IDs identify sessions that the mobile Code tab can actually open.
+function claudeCodeSession(input, env) {
+  for (const candidate of [env.CLAUDE_CODE_BRIDGE_SESSION_ID, env.CLAUDE_CODE_REMOTE_SESSION_ID, input.session_id]) {
+    if (typeof candidate !== 'string') continue;
+    const id = candidate.trim().replace(/^cse_/, 'session_');
+    if (id.length <= 160 && /^session_[A-Za-z0-9_-]+$/.test(id)) return 'https://claude.ai/code/' + id;
+  }
 }
 
 function target(input = {}, agent = '', env = process.env, mcp = false) {
@@ -185,15 +218,17 @@ function target(input = {}, agent = '', env = process.env, mcp = false) {
       links.push('https://claude.ai/chat/' + conversation);
     }
   }
+  const claudeCode = (!agent && !host) || host === 'claude';
+  if (claudeCode) links.push(claudeCodeSession(input, env));
   links.push(env.ALEKTOR_URL);
-  if ((!agent && !host) || host === 'claude') {
+  if (claudeCode) {
     links.push(env.CLAUDE_CODE_SESSION_URL, env.CLAUDE_SESSION_URL, env.CLAUDE_CODE_REMOTE_SESSION_URL);
-    const id = env.CLAUDE_CODE_BRIDGE_SESSION_ID || env.CLAUDE_CODE_REMOTE_SESSION_ID || input.session_id;
-    if (/^(session|cse)_[A-Za-z0-9_-]+$/.test(id)) links.push('https://claude.ai/code/' + id.replace(/^cse_/, 'session_'));
   }
   if ((!agent && !host) || host === 'codex') links.push(env.CODEX_TASK_URL, env.CODEX_THREAD_URL, env.CODEX_SESSION_URL);
   const valid = links.map(safeLink).filter(Boolean);
-  const url = valid.find(webLink);
+  // A generic Code tab or an agent home must not mask an exact session.
+  const session = claudeCode && valid.find(link => /^claude:\/\/code\/(?:session|cse)_/.test(webLink(link)));
+  const url = session || valid.find(webLink);
   // Desktop Chat may inherit environment variables from the terminal that
   // launched it. An unrelated editor must not override its conversation.
   const inherited = host === 'chat' ? [] : [env.VSCODE_URI, env.VSCODE_URL, env.TERMINAL_SESSION_URL, env.TERMINAL_URI];
@@ -204,19 +239,22 @@ function target(input = {}, agent = '', env = process.env, mcp = false) {
   const id = input['thread-id'] || input.thread_id || input.threadId || input.thread?.id
     || (agent === 'codex-hook' && input.session_id) || env.CODEX_THREAD_ID;
   if (!local && host === 'codex' && typeof id === 'string' && threadId.test(id)) local = 'codex://threads/' + id;
-  const pid = Number(input.window_pid || input.terminal_pid || input.vscode_pid || (host !== 'chat' && env.VSCODE_PID) || env.ALEKTOR_WINDOW_PID || process.ppid);
+  const pid = Number(input.window_pid || input.vscode_pid || (host !== 'chat' && env.VSCODE_PID) || input.terminal_pid || env.ALEKTOR_WINDOW_PID || process.ppid);
   const cwd = input.cwd || input.project_dir || input.workspace_folder || input.workspace?.path || env.CLAUDE_PROJECT_DIR;
-  const project = typeof cwd === 'string' ? cwd.replace(/\\/g, '/').replace(/\/+$/, '') : '';
-  const title = input.window_title || input.terminal_title || env.ALEKTOR_WINDOW_TITLE || project.split('/').pop();
+  const project = projectFolder(cwd, env);
+  const title = input.window_title || input.terminal_title || env.ALEKTOR_WINDOW_TITLE || project?.split('/').pop();
   const client = String(input.client || agent).toLowerCase();
-  const editor = local?.startsWith('vscode') || env.VSCODE_PID || env.TERM_PROGRAM === 'vscode' || /vs[ -]?code/.test(client);
+  const editor = local?.startsWith('vscode') || input.vscode_pid || env.VSCODE_PID || env.TERM_PROGRAM === 'vscode' || /vs[ -]?code/.test(client);
   const [nativeApp, homeUrl] = destinations[host] || ['Terminal'];
   const app = host === 'chat' ? 'Claude' : /chatgpt/.test(client) ? 'ChatGPT'
-    : /cursor/.test(client) ? 'Cursor' : /windsurf/.test(client) ? 'Windsurf'
+    : /cursor/.test(client) || env.TERM_PROGRAM === 'cursor' ? 'Cursor'
+    : /windsurf/.test(client) || env.TERM_PROGRAM === 'windsurf' ? 'Windsurf'
     : editor ? (/insiders/.test(client) || local?.startsWith('vscode-insiders:') ? 'Code - Insiders' : 'Code')
       : env.WT_SESSION ? 'WindowsTerminal' : env.TERM_PROGRAM === 'iTerm.app' ? 'iTerm2'
         : env.TERM_PROGRAM || /copilot[ -]?cli/.test(client) ? 'Terminal' : nativeApp;
-  const folder = !local && (!url || host === 'vscode') && ['Code', 'Code - Insiders'].includes(app) ? projectLink(project, app !== 'Code') : undefined;
+  const codeEditor = app === 'Code' || app === 'Code - Insiders';
+  if (local?.startsWith('vscode') && (!codeEditor || !editorPath(local, env))) local = undefined;
+  const folder = !local && codeEditor ? projectLink(project, app !== 'Code') : undefined;
   const result = { url, desktopUrl: local || folder || url, app, pid: Number.isSafeInteger(pid) && pid > 0 ? pid : undefined,
     windowTitle: typeof title === 'string' && title ? title.slice(0, 200) : undefined };
   if (!url) {
@@ -229,7 +267,9 @@ function target(input = {}, agent = '', env = process.env, mcp = false) {
     const code = webLink(url || homeUrl);
     if (code?.startsWith('claude://code')) result.desktopUrl = code;
   }
-  if (folder) result.projectLink = true;
+  // Only a hook's local working directory may become a folder argument.
+  // Supplied links, including MCP arguments, never authorize opening a path.
+  if (!mcp && project && editors.has(app)) result.projectDir = project;
   return result;
 }
 
@@ -312,7 +352,8 @@ async function sendPush(cfg, body, channel, id) {
   let status;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (disabled(channel)) { trace('muted'); return null; }
-    trace('attempt ' + (attempt + 1) + ' Click=' + (body.click === defaultHome ? 'default' : new URL(body.click).protocol.slice(0, -1)));
+    const route = body.click === 'claude://code' ? ' code-list' : body.click.startsWith('claude://code/') ? ' code-session' : '';
+    trace('attempt ' + (attempt + 1) + ' Click=' + (body.click === defaultHome ? 'default' : new URL(body.click).protocol.slice(0, -1)) + route);
     try {
       status = await post(server.href.replace(/\/+$/, ''), body, cfg.cloud);
       trace('HTTP ' + status);
@@ -444,5 +485,5 @@ if (require.main === module) {
     if (test) process.exitCode = 1;
   });
 }
-module.exports = { home, logStep, TEXTS, t, disabled, setEnabled, safeLink, webLink, target, alertBody, sendPush,
+module.exports = { home, logStep, TEXTS, t, disabled, setEnabled, safeLink, webLink, editors, projectFolder, target, alertBody, sendPush,
   pushSeries, repeatCount, claudeEvent, claudeEvents, reportFailure, cloudHook };

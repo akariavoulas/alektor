@@ -51,10 +51,14 @@ if (!$Form.Closed) { throw 'Active card did not close' }
 function Get-StartApps {
     @(@{Name='Claude Code CLI';AppID='CLI'},@{Name='Claude';AppID='Claude_family!App'},@{Name='Cursor';AppID='Cursor.App'})
 }
+function Get-Item { return $null }
+function Test-Path { return $false }
 if ((Find-AlektorApp Claude) -ne 'shell:AppsFolder\Claude_family!App') { throw 'Incorrect MSIX launch' }
 if ((Find-AlektorApp Cursor) -ne 'shell:AppsFolder\Cursor.App') { throw 'Incorrect app launch' }
 if (Find-AlektorApp 'WrongApp') { throw 'Unapproved app' }
 function Get-Item { return @{Property=@('URL Protocol')} }
 if (!(Test-AlektorProtocol 'claude://')) { throw 'Claude handler missing' }
-if (Test-AlektorProtocol 'file:///path') { throw 'Unexpected protocol' }
+foreach ($Link in 'file:///path','vscode://file/C:/path','vscode-insiders://file/C:/path','cursor://file/C:/path','windsurf://file/C:/path') {
+    if (Test-AlektorProtocol $Link) { throw "Unexpected protocol $Link" }
+}
 'Windows persistence passed'

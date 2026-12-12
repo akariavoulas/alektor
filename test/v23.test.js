@@ -55,9 +55,12 @@ test('host URLs win over home pages, local links and environment fallbacks stay 
   const remote = target({ session_id: 'session_live', terminal_uri: 'iterm2://session/example' }, 'claude', {});
   assert.equal(remote.desktopUrl, 'iterm2://session/example');
   assert.equal(body(remote).click, exact);
-  const external = target({ url: chat, vscode_uri: 'vscode://file/home/agent/' }, 'custom', {});
-  assert.equal(external.desktopUrl, 'vscode://file/home/agent/');
+  const external = target({ url: chat, vscode_uri: 'vscode://file/home/agent/project/' }, 'custom', { HOME: '/home/agent' });
+  assert.equal(external.desktopUrl, 'vscode://file/home/agent/project/');
   assert.equal(body(external).click, chat);
+  const profile = target({ url: chat, vscode_uri: 'vscode://file/home/agent/' }, 'custom', { HOME: '/home/agent' });
+  assert.equal(profile.desktopUrl, chat);
+  assert.equal(body(profile).click, chat);
 });
 
 test('Codex thread links accept canonical thread IDs and never cross into the phone payload', () => {

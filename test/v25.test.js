@@ -78,6 +78,44 @@ test('Codex uses a native thread on desktop and a supplied URL or official web h
   assert.equal(mobile(gpt), 'https://chatgpt.com/codex');
 });
 
+test('editor targets exclude home directories and roots, including supplied and stale VS Code URIs', () => {
+  const env = { USERPROFILE: 'C:\\Users\\MaestroDev', HOME: '/home/user', HOMEDRIVE: 'D:', HOMEPATH: '\\Users\\Owner', VSCODE_PID: '44' };
+  for (const cwd of ['c:\\USERS\\MaestroDev\\', 'D:/Users/Owner', 'C:/Users/MaestroDev/repo/..', 'C:\\',
+    'D:/', '/', '/home/user/', '/home/user/src/..', '\\\\server\\share', 'C:', './', 'C:/../']) {
+    const dest = target({ cwd, terminal_pid: 30 }, 'claude', env);
+    assert.equal(dest.app, 'Code');
+    assert.equal(dest.pid, 44);
+    assert.equal(dest.windowTitle, undefined, cwd);
+    assert.equal(dest.projectDir, undefined, cwd);
+    assert.equal(desktopRoute(dest).native, undefined, cwd);
+    assert.doesNotMatch(dest.desktopUrl, /vscode|file:/);
+  }
+  for (const vscode_uri of ['vscode://file/C:/Users/%4DaestroDev/', 'vscode-insiders://file/D:/',
+    'vscode://file/home/user/', 'vscode://file/C:/', 'vscode://file/%ZZ']) {
+    const dest = target({ vscode_uri }, 'claude', env);
+    assert.doesNotMatch(dest.desktopUrl, /vscode|file:/);
+    assert.equal(desktopRoute({ app: 'Code', desktopUrl: vscode_uri }).native, undefined);
+  }
+});
+
+test('editor and phone targets remain separate during a Remote Control session', () => {
+  for (const [client, app] of [['vscode', 'Code'], ['vscode-insiders', 'Code - Insiders'], ['Cursor', 'Cursor'], ['Windsurf', 'Windsurf']]) {
+    const dest = target({ client, cwd: 'C:\\Projects\\My work', session_url: 'claude://code' }, 'claude',
+      { VSCODE_PID: '42', CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_example' });
+    assert.equal(dest.app, app);
+    assert.equal(dest.projectDir, 'C:/Projects/My work');
+    assert.equal(desktopRoute(dest).native, undefined);
+    assert.equal(mobile(dest), code);
+    assert.doesNotMatch(JSON.stringify(alertBody({}, { target: dest })), /Projects|My work/);
+  }
+  for (const session_id of ['session_', 'session_bad/command', 'session_x?arg', ['session_x'], 'session_' + 'a'.repeat(153)]) {
+    assert.equal(mobile(target({ session_id }, 'claude', {})), 'claude://code');
+  }
+  assert.equal(mobile(target({ session_id: 'cse_example' }, 'claude', {})), code);
+  assert.equal(mobile(target({ session_id: 'session_example' }, 'Claude Desktop', {}, true)), 'claude://');
+  assert.equal(target({ cwd: '/home/project', url: 'vscode://file/home/project' }, 'Cursor', {}, true).projectDir, undefined);
+});
+
 test('Windows uses reminder XML and an untimed card unless the actual source is in front', {
   skip: process.platform !== 'win32' && !process.env.ALEKTOR_TEST_PWSH,
 }, t => {
@@ -121,6 +159,34 @@ echo "$*" >> "$LOG"
       }
     }
   } finally { await removeHome(home); }
+});
+
+test('a closed editor receives only an existing project, never a link or an alias of home', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'Alektor project '));
+  t.after(() => removeHome(home));
+  const project = path.join(home, 'Test project');
+  const alias = path.join(home, 'home-alias');
+  const log = path.join(home, 'calls');
+  fs.mkdirSync(project);
+  fs.symlinkSync(home, alias);
+  for (const cmd of ['open', 'gtk-launch', 'xdg-open']) {
+    fs.writeFileSync(path.join(home, cmd), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$LOG"\n', { mode: 0o755 });
+  }
+  for (const platform of ['darwin', 'linux']) {
+    for (const cwd of [project, home, alias, path.join(home, 'missing'), log]) {
+      fs.writeFileSync(log, '');
+      const dest = target({ cwd, client: 'vscode' }, 'claude', { HOME: home });
+      execFileSync(process.execPath, ['-e',
+        "Object.defineProperty(process,'platform',{value:process.env.OS_NAME});require('./bin/desktop').focus(JSON.parse(process.env.DEST))"],
+      { cwd: root, timeout: 8000, env: { ...process.env, HOME: home, USERPROFILE: home, PATH: home, LOG: log,
+        OS_NAME: platform, DEST: JSON.stringify(dest) } });
+      const args = platform === 'darwin' ? ['-a', 'Visual Studio Code'] : ['code'];
+      if (cwd === project) args.push(project);
+      assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), args);
+    }
+  }
 });
 
 test('fixture cleanup waits for a delayed detached log writer and leaves no worker marker', async () => {

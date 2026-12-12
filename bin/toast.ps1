@@ -8,7 +8,12 @@ trap {
 Write-AlektorLog "Windows worker $Action started"
 $Session = (Get-Process -Id $PID).SessionId
 
+function Test-AlektorEditor($Name) {
+    return $Name -in @('Code','Code - Insiders','Cursor','Windsurf')
+}
+
 function Find-AlektorWindow($Target) {
+    $Editor = Test-AlektorEditor $Target.app
     $ParentId = $Target.pid
     $ChildStart = [DateTime]::MaxValue
     for ($i = 0; $i -lt 7 -and $ParentId; $i++) {
@@ -17,7 +22,10 @@ function Find-AlektorWindow($Target) {
         if ($i -eq 0 -and $Target.started -and $Candidate.StartTime.Ticks.ToString() -ne $Target.started) { break }
         # IntPtr.Zero is truthy in Windows PowerShell. A background
         # renderer is not the application's foregroundable window.
-        if ($Candidate.MainWindowHandle -ne 0) { return $Candidate }
+        # A renderer can belong to a VS Code fork even when it reports
+        # VSCODE_PID. Never select a shell or unrelated app as the editor.
+        if ($Candidate.MainWindowHandle -ne 0 -and (!$Editor -or $Candidate.ProcessName -eq $Target.app -or
+            ($Target.app -eq 'Code' -and (Test-AlektorEditor $Candidate.ProcessName)))) { return $Candidate }
         $ChildStart = $Candidate.StartTime
         $ParentId = (Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$ParentId)" -ErrorAction SilentlyContinue).ParentProcessId
     }
@@ -26,7 +34,9 @@ function Find-AlektorWindow($Target) {
     if ($Target.app -eq 'Terminal') { $Names = @('WindowsTerminal','powershell','pwsh','cmd','conhost') }
     $Agents = @($Windows | Where-Object { $Names -contains $_.ProcessName })
     if ($Target.windowTitle) {
-        $Match = @($Agents + $Windows | Where-Object { $_.MainWindowTitle.IndexOf($Target.windowTitle, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+        $Candidates = $Agents
+        if (!$Editor) { $Candidates += $Windows }
+        $Match = @($Candidates | Where-Object { $_.MainWindowTitle.IndexOf($Target.windowTitle, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
         if ($Match) { return $Match[0] }
     }
     if ($Agents) { return $Agents[0] }
@@ -40,6 +50,7 @@ public static class AlektorWindow {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(uint processId);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
 }
 '@
@@ -62,16 +73,20 @@ function Get-AlektorTimeout($Target, $Window) {
     return 0
 }
 
-function Set-AlektorForeground($Handle) {
+function Set-AlektorForeground($Handle, $ProcessId) {
     Initialize-AlektorWindow
-    if ([AlektorWindow]::GetForegroundWindow() -eq $Handle) { return 'active' }
-    if ([AlektorWindow]::IsIconic($Handle)) { [void][AlektorWindow]::ShowWindowAsync($Handle, 9) }
-    [void][AlektorWindow]::SetForegroundWindow($Handle)
-    return 'raised'
+    if (Test-AlektorForeground $Handle) { return 'active' }
+    if ($ProcessId) { [void][AlektorWindow]::AllowSetForegroundWindow([uint32]$ProcessId) }
+    if ([AlektorWindow]::IsIconic($Handle)) {
+        [void][AlektorWindow]::ShowWindowAsync($Handle, 9)
+        for ($i = 0; $i -lt 10 -and [AlektorWindow]::IsIconic($Handle); $i++) { Start-Sleep -Milliseconds 25 }
+    }
+    if ([AlektorWindow]::SetForegroundWindow($Handle)) { return 'raised' }
+    return 'denied'
 }
 function Test-AlektorProtocol($Uri) {
     $Scheme = ([Uri]$Uri).Scheme
-    if ($Scheme -notin @('claude','codex','vscode','vscode-insiders','iterm2')) { return $false }
+    if ($Scheme -notin @('claude','codex','iterm2')) { return $false }
     # Classic desktop handlers and per-user associations (including MSIX).
     $Key = "Registry::HKEY_CLASSES_ROOT\$Scheme"
     if ((Get-Item -LiteralPath $Key -ErrorAction SilentlyContinue).Property -contains 'URL Protocol') { return $true }
@@ -106,7 +121,7 @@ function Find-AlektorApp($Name) {
     $Entry = Get-StartApps -ErrorAction SilentlyContinue | Where-Object {
         $Applications[$Name] -contains $_.Name -and $_.AppID -match '^[\w.{}!\- ]+$'
     } | Select-Object -First 1
-    if ($Entry) { return "shell:AppsFolder\$($Entry.AppID)" }
+    if ($Entry -and !(Test-AlektorEditor $Name)) { return "shell:AppsFolder\$($Entry.AppID)" }
     # Classic installations can have a registered App Path but no menu entry.
     $Executable = @{ Claude='Claude.exe'; Codex='Codex.exe'; Code='Code.exe'; Cursor='Cursor.exe';
         Windsurf='Windsurf.exe'; 'Code - Insiders'='Code - Insiders.exe'; Zed='Zed.exe'; Kiro='Kiro.exe' }[$Name]
@@ -118,7 +133,18 @@ function Find-AlektorApp($Name) {
                 if ($File -and [IO.Path]::GetFileName($File) -eq $Executable -and (Test-Path -LiteralPath $File -PathType Leaf)) { return $File }
             }
         }
+        if (Test-AlektorEditor $Name) {
+            # VS Code's user and system installers may omit App Paths.
+            $Folder = @{ Code='Microsoft VS Code'; 'Code - Insiders'='Microsoft VS Code Insiders';
+                Cursor='Cursor'; Windsurf='Windsurf' }[$Name]
+            foreach ($Root in @("$env:LOCALAPPDATA\Programs", $env:ProgramFiles)) {
+                if (!$Root) { continue }
+                $File = "$Root\$Folder\$Executable"
+                if (Test-Path -LiteralPath $File -PathType Leaf) { return $File }
+            }
+        }
     }
+    if ($Entry) { return "shell:AppsFolder\$($Entry.AppID)" }
     # Some classic installations have only a per-user shortcut.
     foreach ($Root in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))) {
         if (!$Root) { continue }
@@ -132,12 +158,16 @@ function Find-AlektorApp($Name) {
 
 function Open-AlektorTarget($Target) {
     $Window = Find-AlektorWindow $Target
+    $Editor = Test-AlektorEditor $Target.app
     if ($Window) {
-        if ((Set-AlektorForeground $Window.MainWindowHandle) -eq 'active') { return }
-        if ($Target.projectLink -and $Target.windowTitle -and $Window.MainWindowTitle.IndexOf($Target.windowTitle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return }
+        $Result = Set-AlektorForeground $Window.MainWindowHandle $Window.Id
+        Write-AlektorLog "source window focus=$Result"
+        # Never follow a focus attempt with an external open. A title can
+        # change, and Windows may decline foreground activation.
+        if ($Editor -or (Test-AlektorEditor $Window.ProcessName) -or $Result -eq 'active') { return }
     }
     $Registered = $false
-    if ($Target.desktopUrl) {
+    if (!$Editor -and $Target.desktopUrl) {
         try {
             $Registered = Test-AlektorProtocol $Target.desktopUrl
             if ($Registered) {
@@ -152,6 +182,11 @@ function Open-AlektorTarget($Target) {
     if ($Installed) {
         if ($Installed.StartsWith('shell:AppsFolder\')) {
             Start-Process explorer.exe -ArgumentList ('"' + $Installed + '"')
+        } elseif ($Editor -and $Installed.EndsWith('.exe') -and $Target.projectDir -match '^[A-Za-z]:\\[^\\":\x00-\x1f][^":\x00-\x1f]*$' -and
+            $Target.projectDir -notin @($HOME, $env:USERPROFILE) -and (Test-Path -LiteralPath $Target.projectDir -PathType Container)) {
+            # Node resolved this hook directory locally. Pass it as one
+            # quoted argument to the installed editor, never to a URI handler.
+            Start-Process -FilePath $Installed -ArgumentList ('"' + $Target.projectDir + '"')
         } else { Start-Process -FilePath $Installed }
         Write-AlektorLog 'installed app launched'
         return
@@ -361,6 +396,9 @@ try {
         $Seconds = Get-AlektorTimeout $Data.target $Window
         $Data.target | Add-Member -Force NoteProperty foregroundSeconds $Seconds
         $Data.target | Add-Member -Force NoteProperty pid $Window.Id
+        if (Test-AlektorEditor $Window.ProcessName) {
+            $Data.target | Add-Member -Force NoteProperty app $Window.ProcessName
+        }
         $Data.target | Add-Member -Force NoteProperty started $Window.StartTime.Ticks.ToString()
         [IO.File]::WriteAllText($env:ALEKTOR_TARGET_FILE, ($Data.target | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
     }

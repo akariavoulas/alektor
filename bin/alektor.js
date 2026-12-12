@@ -21,7 +21,7 @@ const { registeredName, observe, summary } = require('./connections');
 const { removeInstalledFiles, installSelf, setup, switchChannel, claudeDiagnostics, mcpEntry, detectAgents, projectHooks, uninstall } = require('./integrations');
 const { playSound, desktopPopup, desktopInstall, activate } = require('./desktop');
 const crypto = require('node:crypto');
-const VERSION = '2.5.0';
+const VERSION = '2.5.1';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 
 // ---------------------------------------------------------------- config

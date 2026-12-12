@@ -92,6 +92,35 @@ test('link selection uses real session URLs and rejects unsafe actions', () => {
   assert.match(alertBody({ language: 'el' }, { event: 'done', seconds: 3700 }).message, /διάρκεια 1h 1m/);
 });
 
+test('VS Code Claude hook sends the exact Remote Control link or Code list in every ntfy field', async t => {
+  const { calls, ALEKTOR_SERVER } = await ntfy(t);
+  const local = '039d4a9d-cd82-462c-82c0-08035d71d950';
+  const options = { ALEKTOR_SERVER, VSCODE_PID: '456', ALEKTOR_URL: 'claude://code',
+    CLAUDE_CODE_SESSION_URL: 'https://claude.ai/code', CLAUDE_CODE_REMOTE_SESSION_ID: '', CLAUDE_CODE_BRIDGE_SESSION_ID: '' };
+  for (const [session_id, extra, expected] of [
+    [local, { CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_remote', CLAUDE_CODE_REMOTE_SESSION_ID: 'cse_other' }, 'claude://code/session_remote'],
+    [local, { CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_bad/path', CLAUDE_CODE_REMOTE_SESSION_ID: 'cse_cloud' }, 'claude://code/session_cloud'],
+    ['session_payload', { CLAUDE_CODE_BRIDGE_SESSION_ID: 'invalid' }, 'claude://code/session_payload'],
+    [local, {}, 'claude://code'],
+  ]) {
+    const index = calls.length;
+    await ok(['hook', 'claude'], { cwd: 'C:\\Users\\MaestroDev\\', session_id, hook_event_name: 'Stop' }, { ...options, ...extra });
+    await until(() => calls.length > index);
+    await drainWorkers(tmp);
+    assert.equal(calls.length, index + 1);
+    const { headers, body } = calls[index];
+    assert.equal(headers.click, expected);
+    assert.equal(headers['x-click'], expected);
+    assert.equal(body.click, expected);
+    assert.deepEqual(body.actions, [{ action: 'view', label: 'Open', url: expected }]);
+    assert.doesNotMatch(JSON.stringify(body), /MaestroDev|039d4a9d|vscode/);
+  }
+  const log = read(join('.alektor/alektor.log'));
+  assert.match(log, /Click=claude code-session/);
+  assert.match(log, /Click=claude code-list/);
+  assert.doesNotMatch(log, /session_remote|cse_cloud|session_payload|039d4a9d|MaestroDev/);
+});
+
 test('Claude approval while focused fires exactly twice, in parallel with a delayed response', async t => {
   const { calls, ALEKTOR_SERVER } = await ntfy(t, (index, res) => {
     const timer = setTimeout(() => res.end('{}'), index === 1 ? 1200 : 0);
@@ -312,7 +341,7 @@ test('hook latency to local HTTP receiver and start of WAV player with simulated
   assert.ok(returned < 1000 && beep < 2000 && push < 2000);
 });
 
-test('desktop click focuses the window and opens the supplied URL only once per Windows token', { skip: !linux }, async () => {
+test('editor click focuses once per activation without dispatching a file URL', { skip: !linux }, async () => {
   const dir = join('desktop');
   mkdir(dir);
   const log = join('clicked');
@@ -330,8 +359,8 @@ test('desktop click focuses the window and opens the supplied URL only once per 
     await activate('alektor-open:../bad');
     await activate(uri);
     await activate(uri);
-    assert.equal(read(log).match(/xdg-open vscode:\/\/file/g).length, 2);
-    assert.match(read(log), /wmctrl -ia 0xabc/);
+    assert.doesNotMatch(read(log), /xdg-open|vscode:\/\//);
+    assert.equal(read(log).match(/wmctrl -ia 0xabc/g).length, 2);
     assert.match(read(log), /--action=open=Open/);
   } finally { process.env.PATH = old; }
 });

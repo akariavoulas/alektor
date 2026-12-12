@@ -1,6 +1,11 @@
 # Changelog
 
-## 2.5.0 — Unreleased
+## 2.5.1 — Unreleased
+
+- Restore the existing VS Code, Insiders, Cursor or Windsurf window on a click, even when its title differs from the hook folder. Avoid external file requests. Only a closed editor can receive a local project directory, excluding home and drive roots.
+- Prefer a valid Claude Code Remote Control or cloud session over a generic Code link. Skip invalid IDs and log whether the phone received a session link or the Code list without recording the ID.
+
+## 2.5.0
 
 - Keep Windows reminders and fallback cards open until clicked or dismissed. Use a short alert only for a verified foreground source.
 - Use Claude app links for mobile launch and Code sessions. Open known chats in Claude Desktop, prefer local Codex threads and focus or launch installed editors before falling back to the browser.
