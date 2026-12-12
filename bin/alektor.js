@@ -92,7 +92,7 @@ function ensureConfig() {
 // placed on the process command line. The agent can close stdout at once.
 function background(command, payload) {
   const child = spawn(process.execPath, [__filename, command], {
-    stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true,
+    stdio: ['pipe', 'ignore', process.stderr.isTTY ? 'inherit' : 'ignore'], detached: true, windowsHide: true,
   });
   child.on('error', () => reportFailure('Could not launch notification worker'));
   child.stdin.on('error', () => {});
@@ -127,7 +127,11 @@ async function readStdin() {
   if (process.stdin.isTTY) return '';
   process.stdin.setEncoding('utf8');
   let data = '';
-  for await (const chunk of process.stdin) data += chunk;
+  // A misconfigured hook host can leave its input pipe open indefinitely.
+  const timer = setTimeout(() => process.stdin.destroy(), 750);
+  try {
+    for await (const chunk of process.stdin) data += chunk;
+  } finally { clearTimeout(timer); }
   return data;
 }
 
@@ -210,7 +214,7 @@ const MCP_TOOL = {
 };
 
 function runMcp() {
-  let buffer = '';
+  let buffer = '', client = '';
   const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
@@ -233,6 +237,7 @@ function runMcp() {
     const isRequest = id !== undefined && id !== null;
     try {
       if (method === 'initialize') {
+        client = String(params?.clientInfo?.name || '').toLowerCase();
         return send({
           jsonrpc: '2.0',
           id,
@@ -253,7 +258,7 @@ function runMcp() {
           return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } });
         }
         const a = (params && params.arguments) || {};
-        const r = await notify({ event: a.event, message: a.message, title: a.title, target: target(a) });
+        const r = await notify({ event: a.event, message: a.message, title: a.title, target: target(a, client) });
         const parts = [];
         if (r.sound !== null) parts.push(`sound: ${r.sound ? 'played' : 'fallback bell'}`);
         if (r.push) parts.push(`phone: ${r.push.ok ? 'sent' : 'failed (' + r.push.error + ')'}`);
@@ -290,7 +295,8 @@ function parseFlags(args) {
 const HELP = `alektor ${VERSION} — wake the human when the AI agent is done or needs approval
 
 Usage:
-  alektor setup [claude|codex|gemini|mcp|all]  Install + hook into your agents (default: all)\n  alektor uninstall                     Remove all alektor hooks / MCP entries
+  alektor setup [claude|codex|gemini|mcp|all]  Install + hook into your agents (default: all)
+  alektor uninstall                  Remove Alektor hooks, MCP entries and shortcuts
   alektor project-hooks [--test]     Write cloud Claude hooks here or test HTTPS delivery
   alektor doctor                     Inspect local integrations and test each agent
   alektor on | off                   Enable or mute alerts without changing settings
@@ -404,7 +410,7 @@ async function main() {
       const cfg = ensureConfig();
       if (rest.length >= 2) {
         const [k, v] = rest;
-        if (!(k in DEFAULTS)) {
+        if (!Object.hasOwn(DEFAULTS, k)) {
           console.error(`Unknown setting: ${k}`);
           process.exitCode = 1;
           return;

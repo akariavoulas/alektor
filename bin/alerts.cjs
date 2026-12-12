@@ -68,26 +68,29 @@ function safeLink(value) {
 }
 
 function target(input = {}, agent = '', env = process.env) {
+  // MCP clients identify themselves in initialize, before the first tool call.
+  const host = ['cursor', 'windsurf', 'claude', 'codex', 'vscode', 'copilot'].find(name => agent.includes(name));
   const links = [
     input.session_url, input.sessionUrl, input['session-url'], input.task_url, input.taskUrl, input['task-url'],
     input.thread_url, input.threadUrl, input['thread-url'], input.session?.url, input.thread?.url, input.task?.url,
     input.url, env.ALEKTOR_URL,
   ];
-  if (!agent || agent === 'claude') {
+  if (!agent || host === 'claude') {
     links.push(env.CLAUDE_CODE_SESSION_URL, env.CLAUDE_SESSION_URL, env.CLAUDE_CODE_REMOTE_SESSION_URL);
     const id = env.CLAUDE_CODE_BRIDGE_SESSION_ID || env.CLAUDE_CODE_REMOTE_SESSION_ID || input.session_id;
     if (/^(session|cse)_[A-Za-z0-9_-]+$/.test(id)) links.push('https://claude.ai/code/' + id.replace(/^cse_/, 'session_'));
   }
-  if (!agent || agent.startsWith('codex')) links.push(env.CODEX_TASK_URL, env.CODEX_THREAD_URL, env.CODEX_SESSION_URL);
+  if (!agent || host === 'codex') links.push(env.CODEX_TASK_URL, env.CODEX_THREAD_URL, env.CODEX_SESSION_URL);
   const local = [input.vscode_uri, input.vscode_url, input.terminal_uri, input.terminal_url, input.terminal_session_url,
     env.VSCODE_URI, env.VSCODE_URL, env.TERMINAL_SESSION_URL, env.TERMINAL_URI].map(safeLink).find(Boolean);
   const valid = links.map(safeLink).filter(Boolean);
   const url = valid.find(s => s.startsWith('https:')) || valid[0] || local;
   const pid = Number(input.window_pid || input.terminal_pid || env.VSCODE_PID || env.ALEKTOR_WINDOW_PID || process.ppid);
   const title = input.window_title || input.terminal_title || env.ALEKTOR_WINDOW_TITLE;
+  const apps = { cursor: 'Cursor', windsurf: 'Windsurf', claude: 'Claude', codex: 'Codex', vscode: 'Code', copilot: 'Code' };
   const app = env.VSCODE_PID || env.TERM_PROGRAM === 'vscode' || local?.startsWith('vscode') ? 'Code'
     : env.WT_SESSION ? 'WindowsTerminal' : env.TERM_PROGRAM === 'iTerm.app' ? 'iTerm2'
-    : env.TERM_PROGRAM ? 'Terminal' : agent === 'claude' ? 'Claude' : agent.startsWith('codex') ? 'Codex' : 'Terminal';
+    : env.TERM_PROGRAM ? 'Terminal' : apps[host] || 'Terminal';
   return { url, desktopUrl: local || url, app, pid: Number.isSafeInteger(pid) && pid > 0 ? pid : undefined,
     windowTitle: typeof title === 'string' ? title.slice(0, 200) : undefined };
 }

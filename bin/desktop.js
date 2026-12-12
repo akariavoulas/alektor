@@ -128,15 +128,20 @@ async function focus(target) {
     // All dynamic strings are argv, never AppleScript source.
     const source = `on run argv
       tell application "System Events"
-        set matches to application processes whose unix id is (item 1 of argv as integer)
-        if (count matches) > 0 then
-          set frontmost of item 1 of matches to true
+        set candidates to application processes whose unix id is (item 1 of argv as integer)
+        if (count candidates) > 0 then
+          set agentProcess to item 1 of candidates
         else
-          set frontmost of first application process whose name is (item 2 of argv) to true
+          set agentProcess to first application process whose name is (item 2 of argv)
+        end if
+        set frontmost of agentProcess to true
+        if (item 3 of argv) is not "" then
+          set wantedTitle to item 3 of argv
+          tell agentProcess to perform action "AXRaise" of first window whose name contains wantedTitle
         end if
       end tell
     end run`;
-    const focused = await run('osascript', ['-e', source, '--', String(pid || 0), macApp(app)]);
+    const focused = await run('osascript', ['-e', source, '--', String(pid || 0), macApp(app), windowTitle || '']);
     if (url) await run('open', [url]);
     else if (focused === null) await run('open', ['-a', macApp(app)]);
   } else {
@@ -158,6 +163,7 @@ async function showPopup({ title, message, target }) {
     const args = ['-title', title, '-message', message, '-group', crypto.randomUUID()];
     const url = safeLink(target.desktopUrl);
     const bundle = { Claude: 'com.anthropic.claudefordesktop', Code: 'com.microsoft.VSCode',
+      Cursor: 'com.todesktop.230313mzl4w4u92', Windsurf: 'com.exafunction.windsurf',
       Terminal: 'com.apple.Terminal', iTerm2: 'com.googlecode.iterm2', Codex: 'com.openai.codex' }[target.app];
     if (bundle) args.push('-activate', bundle);
     if (url) args.push('-open', url);

@@ -72,6 +72,10 @@ test('link selection uses real session URLs and rejects unsafe actions', () => {
   assert.equal(target({}, 'claude', { CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_x' }).url, url);
   assert.equal(target({ session_id: 'local-uuid' }, 'claude', {}).url, undefined);
   assert.equal(target({}, 'claude', { CLAUDE_CODE_SESSION_URL: url }).url, url);
+  assert.equal(target({}, 'claude-desktop', {}).app, 'Claude');
+  assert.equal(target({}, 'cursor', {}).app, 'Cursor');
+  assert.equal(target({}, 'windsurf', {}).app, 'Windsurf');
+  assert.equal(target({}, 'copilot', {}).app, 'Code');
   assert.equal(target({ 'thread-url': url }, 'codex', {}).url, url);
   assert.equal(target({}, 'codex-hook', { CODEX_TASK_URL: url }).url, url);
   const vscode = 'vscode://file/home/a.js:3:2';
@@ -409,4 +413,14 @@ test('real HTTPS cloud hook posts to a private server, no local install or sound
   assert.equal(calls[1].headers.click, 'https://claude.ai/code/session_abc');
   assert.equal(calls[1].body.priority, 5);
   assert.ok(!fs.existsSync(path.join(dir, '.alektor/alektor.js')));
+});
+
+test('hook returns quietly even when a host leaves its input pipe open', async () => {
+  const child = spawn(process.execPath, [cli, 'hook', 'claude'], { env: env(), timeout: 3000 });
+  let stdout = '';
+  child.stdout.on('data', chunk => stdout += chunk);
+  const started = Date.now();
+  assert.equal(await new Promise(resolve => child.on('close', resolve)), 0);
+  assert.equal(stdout, '');
+  assert.ok(Date.now() - started < 2000);
 });

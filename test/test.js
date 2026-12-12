@@ -30,6 +30,8 @@ function env(extra = {}) {
     USERPROFILE: home,
     ALEKTOR_SERVER: `http://127.0.0.1:${server.address().port}`,
     ALEKTOR_MODE: 'push',
+    ALEKTOR_TOPIC: '',
+    ALEKTOR_MIN_SECONDS: '0',
     ALEKTOR_REPEAT: '1',
   }, extra);
 }
