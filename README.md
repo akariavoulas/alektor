@@ -1,8 +1,8 @@
 # 🐓 Alektor
 
-[![Download Windows](https://img.shields.io/badge/Download-Windows-1769aa)](https://github.com/akariavoulas/alektor/actions?query=workflow%3A%22Alektor+installers%22)
-[![Download macOS](https://img.shields.io/badge/Download-macOS-30363d)](https://github.com/akariavoulas/alektor/actions?query=workflow%3A%22Alektor+installers%22)
-[![Download Linux](https://img.shields.io/badge/Download-Linux-20744a)](https://github.com/akariavoulas/alektor/actions?query=workflow%3A%22Alektor+installers%22)
+[![Download Windows](https://img.shields.io/badge/Download-Windows-1769aa)](https://github.com/akariavoulas/alektor/releases/latest)
+[![Download macOS](https://img.shields.io/badge/Download-macOS-30363d)](https://github.com/akariavoulas/alektor/releases/latest)
+[![Download Linux](https://img.shields.io/badge/Download-Linux-20744a)](https://github.com/akariavoulas/alektor/releases/latest)
 
 **Wake the human.** Hear five soft beeps and get a desktop notification when your AI agent needs you. Your phone gets two urgent [ntfy](https://ntfy.sh) alerts one second apart for approval, or one high-priority alert when a task finishes. Alektor never checks whether the window has focus.
 
@@ -59,7 +59,7 @@ Sources — [Anthropic's Desktop data locations](https://claude.com/docs/cowork/
 
 ## CLI setup
 
-Node.js 18+ · zero runtime npm dependencies · [MIT](LICENSE) · Andreas Kariavoulas
+Node.js 18+ · zero runtime npm dependencies · [MIT](LICENSE) · [Andreas Kariavoulas](https://akariavoulas.github.io/apps/)
 
 ```sh
 npm install -g github:akariavoulas/alektor#codex/alektor-v2
