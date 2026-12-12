@@ -1,0 +1,29 @@
+// Native fallback on macOS without terminal-notifier.
+ObjC.import('Foundation');
+function run(argv) {
+  let clicked = false;
+  ObjC.registerSubclass({
+    name: 'AlektorDelegate',
+    protocols: ['NSUserNotificationCenterDelegate'],
+    methods: {
+      'userNotificationCenter:shouldPresentNotification:': {
+        types: ['bool', ['id', 'id']], implementation: function () { return true; }
+      },
+      'userNotificationCenter:didActivateNotification:': {
+        types: ['void', ['id', 'id']], implementation: function () { clicked = true; }
+      }
+    }
+  });
+  const delegate = $.AlektorDelegate.alloc.init;
+  const center = $.NSUserNotificationCenter.defaultUserNotificationCenter;
+  const note = $.NSUserNotification.alloc.init;
+  note.title = argv[0];
+  note.informativeText = argv[1];
+  note.hasActionButton = true;
+  note.actionButtonTitle = 'Open';
+  center.delegate = delegate;
+  center.deliverNotification(note);
+  const until = Date.now() + 60000;
+  while (!clicked && Date.now() < until) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.2));
+  return clicked ? 'open' : 'closed';
+}

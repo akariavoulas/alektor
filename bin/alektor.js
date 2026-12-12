@@ -13,40 +13,16 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
-const path = require('path');
-const crypto = require('crypto');
-const { spawn, spawnSync } = require('child_process');
-
-const VERSION = '1.2.1';
-const HOME_DIR = path.join(os.homedir(), '.alektor');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { home: HOME_DIR, logStep, TEXTS, t, disabled, target, alertBody, sendPush,
+  pushSeries, repeatCount, claudeEvent, reportFailure, cloudHook } = require('./alerts.cjs');
+const { registeredName, observe, summary } = require('./connections');
+const { removeInstalledFiles, installSelf, setup, switchChannel, claudeDiagnostics, mcpEntry, detectAgents, projectHooks, uninstall } = require('./integrations');
+const { playSound, desktopPopup, desktopInstall, activate } = require('./desktop');
+const crypto = require('node:crypto');
+const VERSION = '2.5.0';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
-const SESSIONS_DIR = path.join(HOME_DIR, 'sessions');
-const INSTALLED_SCRIPT = path.join(HOME_DIR, 'alektor.js');
-
-// ---------------------------------------------------------------- texts
-const TEXTS = {
-  en: {
-    doneTitle: 'Agent finished',
-    doneMsg: 'Your AI agent has finished the task.',
-    approvalTitle: 'Agent needs you',
-    approvalMsg: 'Your AI agent is waiting for your approval.',
-    infoTitle: 'Agent message',
-    testTitle: 'alektor test',
-    testMsg: 'If you hear beeps / feel a vibration, it works!',
-    took: 'took',
-  },
-  el: {
-    doneTitle: 'Ο agent τελείωσε',
-    doneMsg: 'Ο AI agent ολοκλήρωσε την εργασία.',
-    approvalTitle: 'Ο agent σε χρειάζεται',
-    approvalMsg: 'Ο AI agent περιμένει την έγκρισή σου.',
-    infoTitle: 'Μήνυμα από τον agent',
-    testTitle: 'Δοκιμή alektor',
-    testMsg: 'Αν άκουσες χτύπους / ένιωσες δόνηση, δουλεύει!',
-    took: 'διάρκεια',
-  },
-};
 
 // ---------------------------------------------------------------- config
 const DEFAULTS = {
@@ -97,7 +73,7 @@ function saveConfig(cfg) {
   ensureDir(HOME_DIR);
   const out = {};
   for (const k of Object.keys(DEFAULTS)) out[k] = cfg[k];
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(out, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(out, null, 2) + '\n', { mode: 0o600 });
 }
 
 function ensureConfig() {
@@ -113,534 +89,155 @@ function ensureConfig() {
   return cfg;
 }
 
-function t(cfg) {
-  return TEXTS[cfg.language] || TEXTS.en;
+// Hooks send only a short event record to a worker. No message or link is
+// placed on the process command line. The agent can close stdout at once.
+function background(command, payload) {
+  const child = spawn(process.execPath, [__filename, command], {
+    stdio: ['pipe', 'ignore', process.stderr.isTTY ? 'inherit' : 'ignore'], detached: true, windowsHide: true,
+  });
+  child.on('error', e => {
+    logStep('worker launch error ' + e.code, payload.deliveryId);
+    reportFailure('Could not launch notification worker');
+  });
+  child.stdin.on('error', e => logStep('worker pipe error ' + e.code, payload.deliveryId));
+  child.stdin.end(JSON.stringify(payload));
+  child.unref();
 }
 
-// ---------------------------------------------------------------- sound
-/** Build a small WAV file with N short "tik" beeps. */
-function buildBeepWav(beeps, freq, volume) {
-  const rate = 22050;
-  const tone = 0.09; // seconds per tik
-  const gap = 0.16; // silence between tiks
-  const n = Math.max(1, Math.min(20, Math.round(beeps)));
-  const total = Math.round(rate * (n * (tone + gap)));
-  const data = Buffer.alloc(total * 2);
-  const vol = Math.max(0.05, Math.min(1, volume)) * 32767;
-  const toneLen = Math.round(rate * tone);
-  const step = Math.round(rate * (tone + gap));
-  for (let b = 0; b < n; b++) {
-    const start = b * step;
-    for (let i = 0; i < toneLen; i++) {
-      const env = Math.min(1, i / 60, (toneLen - i) / 200); // soft attack/decay, no clicks
-      const s = Math.sin((2 * Math.PI * freq * i) / rate) * vol * env;
-      data.writeInt16LE(Math.round(s), (start + i) * 2);
-    }
-  }
-  const header = Buffer.alloc(44);
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + data.length, 4);
-  header.write('WAVE', 8);
-  header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20); // PCM
-  header.writeUInt16LE(1, 22); // mono
-  header.writeUInt32LE(rate, 24);
-  header.writeUInt32LE(rate * 2, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(data.length, 40);
-  return Buffer.concat([header, data]);
-}
-
-function which(cmd) {
-  const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { stdio: 'ignore' });
-  return r.status === 0;
-}
-
-function playSound(cfg) {
-  const wav = buildBeepWav(cfg.beeps, cfg.beepFrequency, cfg.beepVolume);
-  const file = path.join(os.tmpdir(), `alektor-${process.pid}-${Date.now()}.wav`);
-  fs.writeFileSync(file, wav);
-  const cleanup = () => {
-    try {
-      fs.unlinkSync(file);
-    } catch (_) {}
-  };
-  const opts = { stdio: 'ignore', windowsHide: true, timeout: 20000 };
-  let ok = false;
-  if (process.platform === 'win32') {
-    const ps = `(New-Object System.Media.SoundPlayer '${file.replace(/'/g, "''")}').PlaySync()`;
-    ok = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], opts).status === 0;
-  } else if (process.platform === 'darwin') {
-    ok = spawnSync('afplay', [file], opts).status === 0;
-  } else {
-    for (const [cmd, args] of [
-      ['paplay', [file]],
-      ['pw-play', [file]],
-      ['aplay', ['-q', file]],
-      ['ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', file]],
-    ]) {
-      if (which(cmd) && spawnSync(cmd, args, opts).status === 0) {
-        ok = true;
-        break;
-      }
-    }
-  }
-  cleanup();
-  if (!ok) {
-    // last resort: terminal bell
-    try {
-      fs.writeSync(process.stderr.fd, '\x07'.repeat(Math.max(1, cfg.beeps)));
-    } catch (_) {}
-  }
-  return ok;
-}
-
-// ---------------------------------------------------------------- desktop popup
-function desktopPopup(title, message) {
-  const opts = { stdio: 'ignore', windowsHide: true, timeout: 15000 };
-  try {
-    if (process.platform === 'darwin') {
-      const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      spawnSync('osascript', ['-e', `display notification "${esc(message)}" with title "${esc(title)}"`], opts);
-    } else if (process.platform === 'win32') {
-      const esc = (s) => String(s).replace(/'/g, "''");
-      const ps = [
-        'Add-Type -AssemblyName System.Windows.Forms',
-        'Add-Type -AssemblyName System.Drawing',
-        '$n = New-Object System.Windows.Forms.NotifyIcon',
-        '$n.Icon = [System.Drawing.SystemIcons]::Information',
-        `$n.BalloonTipTitle = '${esc(title)}'`,
-        `$n.BalloonTipText = '${esc(message)}'`,
-        '$n.Visible = $true',
-        '$n.ShowBalloonTip(8000)',
-        'Start-Sleep -Seconds 6',
-        '$n.Dispose()',
-      ].join('; ');
-      // run detached so we don't wait for the popup to close
-      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
-        stdio: 'ignore',
-        windowsHide: true,
-        detached: true,
-      });
-      child.unref();
-    } else if (which('notify-send')) {
-      spawnSync('notify-send', [title, message], opts);
-    }
-  } catch (_) {}
-}
-
-// ---------------------------------------------------------------- phone push (ntfy)
-async function sendPush(cfg, { title, message, event }) {
-  if (!cfg.topic) return { ok: false, error: 'no topic configured (run: alektor init)' };
-  const priority = event === 'approval' ? 5 : 4; // 5 = urgent: long vibration bursts
-  const tags = event === 'approval' ? ['warning', 'raising_hand'] : event === 'done' ? ['white_check_mark'] : ['bell'];
-  const body = JSON.stringify({ topic: cfg.topic, title, message, priority, tags });
-  try {
-    const res = await fetch(cfg.ntfyServer.replace(/\/+$/, ''), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body,
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!res.ok) return { ok: false, error: `ntfy responded ${res.status}` };
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: String(e && e.message ? e.message : e) };
-  }
-}
-
-// ---------------------------------------------------------------- notify (core)
-function formatDuration(sec, cfg) {
-  sec = Math.round(sec);
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  const parts = [];
-  if (h) parts.push(h + 'h');
-  if (m) parts.push(m + 'm');
-  if (!h && s) parts.push(s + 's');
-  return `${t(cfg).took} ${parts.join(' ') || '0s'}`;
-}
-
-/**
- * @param {object} p { event: 'done'|'approval'|'info', title?, message?, seconds?, mode? }
- */
-async function notify(p = {}) {
+async function notify(p = {}, worker = false) {
   const cfg = loadConfig();
-  const tx = t(cfg);
-  const event = ['done', 'approval', 'info'].includes(p.event) ? p.event : 'info';
   const mode = p.mode || cfg.mode;
-  let title = p.title || (event === 'done' ? tx.doneTitle : event === 'approval' ? tx.approvalTitle : tx.infoTitle);
-  let message = p.message || (event === 'done' ? tx.doneMsg : event === 'approval' ? tx.approvalMsg : tx.infoTitle);
-  if (message.length > 300) message = message.slice(0, 297) + '...';
-  if (typeof p.seconds === 'number' && p.seconds > 0) message += ` (${formatDuration(p.seconds, cfg)})`;
-
-  const result = { event, sound: null, push: null, popup: false };
-  if (mode === 'off') return result;
-
-  const pushPromise = mode === 'push' || mode === 'both' ? sendPush(cfg, { title, message, event }) : null;
-  if (cfg.desktopPopup && (mode === 'sound' || mode === 'both')) {
-    desktopPopup(title, message);
+  const result = { event: p.event || 'info', sound: null, push: null, popup: false };
+  if (disabled(p.channel) || mode === 'off') return result;
+  p.deliveryId = crypto.randomBytes(5).toString('hex');
+  const trace = step => logStep(step, p.deliveryId);
+  p.target ||= target(p);
+  const body = alertBody(cfg, p);
+  trace('alert ' + (p.channel || 'manual') + ' app=' + p.target.app + ' link=' + (p.target.url ? 'exact' : 'home'));
+  const local = mode === 'sound' || mode === 'both';
+  const push = mode === 'push' || mode === 'both';
+  // Start the request and all repeats before creating the WAV or popup.
+  const sent = !push ? null : worker ? pushSeries(cfg, p, body) : sendPush(cfg, body, p.channel, p.deliveryId);
+  if (!push) trace('phone disabled');
+  if (!worker && push && cfg.topic && repeatCount(cfg, p) > 1) {
+    p.sentAt = Date.now();
+    background('_repeat', p);
+  }
+  trace('sound ' + (local ? 'start' : 'disabled'));
+  const sound = local ? playSound(cfg, step => trace('sound ' + step)).then(played => {
+    trace('sound ' + (played ? 'played' : 'fallback bell'));
+    return played;
+  }).catch(e => { trace('sound error ' + (e.code || e.name)); return false; }) : null;
+  if (local && cfg.desktopPopup) {
+    desktopPopup(body.title, body.message, p.target, p.channel, p.deliveryId);
     result.popup = true;
-  }
-  if (mode === 'sound' || mode === 'both') result.sound = playSound(cfg);
-  if (pushPromise) result.push = await pushPromise;
-  // Approvals: send extra phone alerts in the background (each rings + vibrates again),
-  // so the agent is never held up waiting for them.
-  const extra = event === 'approval' ? Math.max(0, Math.min(10, Math.round(cfg.approvalRepeat) - 1)) : 0;
-  if (pushPromise && extra > 0) {
-    const payload = Buffer.from(JSON.stringify({ title, message, event, extra })).toString('base64');
-    try {
-      const child = spawn(process.execPath, [fs.realpathSync(__filename), '_repeat', payload], {
-        stdio: 'ignore',
-        windowsHide: true,
-        detached: true,
-        env: process.env,
-      });
-      child.unref();
-    } catch (_) {}
-  }
+  } else trace('desktop disabled');
+  [result.push, result.sound] = await Promise.all([sent, sound]);
+  if (worker && result.push && !result.push.ok) reportFailure(result.push.error);
   return result;
 }
 
-// ---------------------------------------------------------------- session timing (for hooks)
-function sessionFile(id) {
-  return path.join(SESSIONS_DIR, String(id || 'default').replace(/[^a-zA-Z0-9_-]/g, '_') + '.json');
-}
-function markStart(id) {
-  ensureDir(SESSIONS_DIR);
-  fs.writeFileSync(sessionFile(id), JSON.stringify({ start: Date.now() }));
-  // tidy old session files (> 3 days)
+async function readStdin() {
+  if (process.stdin.isTTY) return '';
+  process.stdin.setEncoding('utf8');
+  let data = '';
+  // A misconfigured hook host can leave its input pipe open indefinitely.
+  const timer = setTimeout(() => process.stdin.destroy(), 750);
   try {
-    for (const f of fs.readdirSync(SESSIONS_DIR)) {
-      const fp = path.join(SESSIONS_DIR, f);
-      if (Date.now() - fs.statSync(fp).mtimeMs > 3 * 86400000) fs.unlinkSync(fp);
-    }
-  } catch (_) {}
-}
-function elapsedSeconds(id) {
-  try {
-    const { start } = JSON.parse(fs.readFileSync(sessionFile(id), 'utf8'));
-    return (Date.now() - start) / 1000;
-  } catch (_) {
-    return null;
-  }
-}
-
-function readStdin() {
-  return new Promise((resolve) => {
-    if (process.stdin.isTTY) return resolve('');
-    let data = '';
-    const timer = setTimeout(() => resolve(data), 3000);
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (c) => (data += c));
-    process.stdin.on('end', () => {
-      clearTimeout(timer);
-      resolve(data);
-    });
-    process.stdin.on('error', () => resolve(data));
-  });
-}
-
-// ---------------------------------------------------------------- hooks
-async function hookClaude() {
-  let input = {};
-  try {
-    input = JSON.parse((await readStdin()) || '{}');
-  } catch (_) {}
-  const cfg = loadConfig();
-  const ev = input.hook_event_name || '';
-  const sid = input.session_id;
-  if (ev === 'UserPromptSubmit') {
-    markStart(sid);
-    return;
-  }
-  if (ev === 'Notification') {
-    // permission requests and "waiting for your input"
-    await notify({ event: 'approval', message: input.message || undefined });
-    return;
-  }
-  if (ev === 'Stop' || ev === 'SubagentStop') {
-    if (ev === 'SubagentStop') return; // only the main agent finishing matters
-    const secs = elapsedSeconds(sid);
-    if (secs !== null && cfg.minSeconds > 0 && secs < cfg.minSeconds) return;
-    await notify({ event: 'done', seconds: secs || undefined });
-  }
-}
-
-async function hookCodex(argv) {
-  // Codex passes a JSON payload as the last argument
-  let payload = {};
-  const raw = argv[argv.length - 1];
-  try {
-    payload = JSON.parse(raw);
-  } catch (_) {}
-  const type = String(payload.type || '');
-  if (/approval|permission|input/i.test(type)) {
-    await notify({ event: 'approval' });
-  } else {
-    let msg = payload['last-assistant-message'];
-    if (typeof msg === 'string') msg = msg.replace(/\s+/g, ' ').trim();
-    await notify({ event: 'done', message: msg || undefined });
-  }
-}
-
-async function readHookInput() {
-  try {
-    return JSON.parse((await readStdin()) || '{}');
-  } catch (_) {
-    return {};
-  }
-}
-
-// Codex hooks.json: PermissionRequest = Codex is about to ask for approval.
-// We print nothing on stdout, so Codex shows its normal approval prompt.
-async function hookCodexHook() {
-  const input = await readHookInput();
-  const ev = input.hook_event_name || '';
-  if (ev === 'PermissionRequest') {
-    const ti = input.tool_input || {};
-    let what = ti.description || ti.command || input.tool_name || '';
-    if (Array.isArray(what)) what = what.join(' ');
-    await notify({ event: 'approval', message: what ? String(what) : undefined });
-  } else if (ev === 'Stop') {
-    await notify({ event: 'done' });
-  }
-}
-
-// Gemini CLI hooks: Notification (e.g. ToolPermission) and AfterAgent (turn finished).
-async function hookGemini() {
-  const input = await readHookInput();
-  const ev = input.hook_event_name || '';
-  if (ev === 'Notification') await notify({ event: 'approval', message: input.message || undefined });
-  else if (ev === 'AfterAgent' || ev === 'Stop') await notify({ event: 'done' });
-}
-
-// Any other agent with hooks that pass JSON on stdin (Claude-style field names).
-async function hookGeneric() {
-  const input = await readHookInput();
-  const text = JSON.stringify(input).toLowerCase();
-  const approval = /permission|approval|confirm|input/.test(String(input.hook_event_name || input.notification_type || '').toLowerCase());
-  await notify({ event: approval || /permission_prompt/.test(text) ? 'approval' : 'done', message: input.message || undefined });
-}
-
-// ---------------------------------------------------------------- setup (install hooks)
-function installSelf() {
-  ensureDir(HOME_DIR);
-  const src = fs.realpathSync(__filename);
-  if (path.resolve(src) !== path.resolve(INSTALLED_SCRIPT)) fs.copyFileSync(src, INSTALLED_SCRIPT);
-  return INSTALLED_SCRIPT;
-}
-
-function fwd(p) {
-  return p.replace(/\\/g, '/');
-}
-
-function hookCommand(kind) {
-  // A bare `node` works the same in cmd, PowerShell and bash; a quoted path does not in PowerShell.
-  const node = which('node') ? 'node' : `"${fwd(process.execPath)}"`;
-  return `${node} "${fwd(INSTALLED_SCRIPT)}" hook ${kind}`;
-}
-
-// ---- generic helpers for JSON config files
-function readJson(file) {
-  if (!fs.existsSync(file)) return {};
-  const raw = fs.readFileSync(file, 'utf8');
-  if (!raw.trim()) return {};
-  let data;
-  try {
-    data = JSON.parse(raw);
-  } catch (e) {
-    throw new Error(`Could not read ${file} (invalid JSON). Fix it and run setup again.`);
-  }
-  if (!fs.existsSync(file + '.alektor-backup')) fs.writeFileSync(file + '.alektor-backup', raw, 'utf8');
+    for await (const chunk of process.stdin) data += chunk;
+  } finally { clearTimeout(timer); }
   return data;
 }
-function writeJson(file, data) {
-  ensureDir(path.dirname(file));
-  fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
-}
-const isOurs = (h) => /alektor/.test(String((h && (h.command || h.name)) || ''));
-/** Remove our hook entries from a Claude/Codex/Gemini style hooks object. */
-function stripHooks(hooks) {
-  for (const ev of Object.keys(hooks || {})) {
-    if (!Array.isArray(hooks[ev])) continue;
-    hooks[ev] = hooks[ev]
-      .map((g) => Object.assign({}, g, { hooks: (g.hooks || []).filter((h) => !isOurs(h)) }))
-      .filter((g) => g.hooks.length > 0);
-    if (hooks[ev].length === 0) delete hooks[ev];
-  }
-}
-/** Add our hook to the given events (removing older copies first). */
-function addHooks(file, kind, events, extra = {}) {
-  const data = readJson(file);
-  data.hooks = data.hooks && typeof data.hooks === 'object' ? data.hooks : {};
-  stripHooks(data.hooks);
-  for (const ev of events) {
-    const list = Array.isArray(data.hooks[ev]) ? data.hooks[ev] : [];
-    const { matcher, ...handlerExtra } = extra;
-    const handler = Object.assign({ type: 'command', command: hookCommand(kind), timeout: 30 }, handlerExtra);
-    // no matcher = match everything (Claude Code, Codex); Gemini uses "*"
-    list.push(matcher ? { matcher, hooks: [handler] } : { hooks: [handler] });
-    data.hooks[ev] = list;
-  }
-  writeJson(file, data);
-  return file;
-}
 
-// ---- Claude Code: ~/.claude/settings.json
-function setupClaude() {
-  return addHooks(path.join(os.homedir(), '.claude', 'settings.json'), 'claude', ['UserPromptSubmit', 'Notification', 'Stop']);
-}
-
-// ---- OpenAI Codex: ~/.codex/hooks.json (PermissionRequest) + notify in config.toml (turn complete)
-function tomlString(s) {
-  return '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
-}
-function setupCodex() {
-  const dir = path.join(os.homedir(), '.codex');
-  ensureDir(dir);
-  // 1) approvals: Codex hooks (PermissionRequest fires right before Codex asks for approval)
-  addHooks(path.join(dir, 'hooks.json'), 'codex-hook', ['PermissionRequest']);
-  // 2) task finished: the classic `notify` program (works in every Codex version, no trust step)
-  const file = path.join(dir, 'config.toml');
-  const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  if (raw && !fs.existsSync(file + '.alektor-backup')) fs.writeFileSync(file + '.alektor-backup', raw, 'utf8');
-  const line = `notify = [${[fwd(process.execPath), fwd(INSTALLED_SCRIPT), 'hook', 'codex'].map(tomlString).join(', ')}] # alektor`;
-  const lines = raw.split(/\r?\n/);
-  const firstTable = lines.findIndex((l) => /^\s*\[/.test(l)); // top-level keys end at the first [table]
-  const topEnd = firstTable === -1 ? lines.length : firstTable;
-  const existing = lines.findIndex((l, i) => i < topEnd && /^\s*notify\s*=/.test(l));
-  let note = '';
-  if (existing !== -1 && !/alektor/.test(lines[existing])) {
-    note = ' (kept your own "notify" command; only approvals are hooked)';
+async function hook(kind, raw) {
+  if (disabled('code') || loadConfig().mode === 'off') return;
+  let input;
+  try { input = JSON.parse((kind === 'codex' ? raw : await readStdin()) || '{}'); } catch { return; }
+  if (['claude', 'codex', 'codex-hook', 'gemini'].includes(kind)) observe(kind);
+  let p;
+  if (kind === 'claude') {
+    p = claudeEvent(input, loadConfig());
+  } else if (kind === 'codex') {
+    const message = input['last-assistant-message'];
+    p = /approval|permission|input/i.test(input.type) ? { event: 'approval' }
+      : { event: 'done', message: typeof message === 'string' ? message.replace(/\s+/g, ' ').trim() : undefined };
+  } else if (kind === 'codex-hook') {
+    if (input.hook_event_name === 'PermissionRequest') {
+      const tool = input.tool_input || {};
+      const what = tool.description || tool.command || input.tool_name;
+      p = { event: 'approval', message: Array.isArray(what) ? what.join(' ') : what };
+    } else if (input.hook_event_name === 'Stop') p = { event: 'done' };
+  } else if (kind === 'gemini') {
+    if (input.hook_event_name === 'Notification') p = { event: 'approval', message: input.message };
+    else if (['AfterAgent', 'Stop'].includes(input.hook_event_name)) p = { event: 'done' };
   } else {
-    if (existing !== -1) lines[existing] = line;
-    else lines.splice(0, 0, line);
-    fs.writeFileSync(file, lines.join('\n').replace(/\n*$/, '\n'), 'utf8');
+    const approval = /permission|approval|confirm|input/i.test(input.hook_event_name || input.notification_type)
+      || /permission_prompt/i.test(JSON.stringify(input));
+    p = { event: approval ? 'approval' : 'done', message: input.message };
   }
-  return `${path.join(dir, 'hooks.json')} + ${file}${note}`;
-}
-
-// ---- Google Gemini CLI: ~/.gemini/settings.json (Notification = tool permission, AfterAgent = done)
-function setupGemini() {
-  const dir = path.join(os.homedir(), '.gemini');
-  if (!fs.existsSync(dir)) return null;
-  return addHooks(path.join(dir, 'settings.json'), 'gemini', ['Notification', 'AfterAgent'], { name: 'alektor', matcher: '*' });
-}
-
-// ---- MCP clients (Cursor, Claude Desktop, Windsurf, Gemini CLI, ...): register the notify_user tool
-function mcpEntry() {
-  return { command: fwd(process.execPath), args: [fwd(INSTALLED_SCRIPT), 'mcp'] };
-}
-function mcpClientFiles() {
-  const h = os.homedir();
-  const appData = process.env.APPDATA || path.join(h, 'AppData', 'Roaming');
-  const claudeDesktopDir =
-    process.platform === 'win32'
-      ? path.join(appData, 'Claude')
-      : process.platform === 'darwin'
-      ? path.join(h, 'Library', 'Application Support', 'Claude')
-      : path.join(h, '.config', 'Claude');
-  return [
-    ['Cursor', path.join(h, '.cursor'), 'mcp.json'],
-    ['Claude Desktop', claudeDesktopDir, 'claude_desktop_config.json'],
-    ['Windsurf', path.join(h, '.codeium', 'windsurf'), 'mcp_config.json'],
-    ['Gemini CLI', path.join(h, '.gemini'), 'settings.json'],
-  ];
-}
-function setupMcpClients() {
-  const done = [];
-  for (const [name, dir, fileName] of mcpClientFiles()) {
-    if (!fs.existsSync(dir)) continue; // only agents that are installed
-    try {
-      const file = path.join(dir, fileName);
-      const data = readJson(file);
-      data.mcpServers = data.mcpServers && typeof data.mcpServers === 'object' ? data.mcpServers : {};
-      data.mcpServers.alektor = mcpEntry();
-      writeJson(file, data);
-      done.push(`${name} (${file})`);
-    } catch (e) {
-      done.push(`${name}: ${e.message}`);
-    }
+  if (p) {
+    p.message = p.message ? String(p.message).slice(0, 301) : undefined;
+    background('_deliver', { ...p, channel: 'code', target: target(input, kind) });
   }
-  return done;
-}
-
-// ---- uninstall: remove every alektor entry we added
-function uninstall() {
-  const h = os.homedir();
-  const out = [];
-  const hookFiles = [
-    path.join(h, '.claude', 'settings.json'),
-    path.join(h, '.codex', 'hooks.json'),
-    path.join(h, '.gemini', 'settings.json'),
-  ];
-  for (const f of hookFiles) {
-    if (!fs.existsSync(f)) continue;
-    try {
-      const d = JSON.parse(fs.readFileSync(f, 'utf8') || '{}');
-      if (d.hooks) stripHooks(d.hooks);
-      writeJson(f, d);
-      out.push(f);
-    } catch (_) {}
-  }
-  for (const [, dir, fileName] of mcpClientFiles()) {
-    const f = path.join(dir, fileName);
-    if (!fs.existsSync(f)) continue;
-    try {
-      const d = JSON.parse(fs.readFileSync(f, 'utf8') || '{}');
-      if (d.mcpServers && d.mcpServers.alektor) {
-        delete d.mcpServers.alektor;
-        writeJson(f, d);
-        out.push(f);
-      }
-    } catch (_) {}
-  }
-  const toml = path.join(h, '.codex', 'config.toml');
-  if (fs.existsSync(toml)) {
-    const raw = fs.readFileSync(toml, 'utf8');
-    const cleaned = raw.split(/\r?\n/).filter((l) => !/^\s*notify\s*=.*# alektor\s*$/.test(l)).join('\n');
-    if (cleaned !== raw) {
-      fs.writeFileSync(toml, cleaned, 'utf8');
-      out.push(toml);
-    }
-  }
-  return out;
 }
 
 function mcpSnippet() {
   return JSON.stringify({ mcpServers: { alektor: mcpEntry() } }, null, 2);
 }
 
+function showResult(r) {
+  console.log(`sound: ${r.sound === null ? 'off' : r.sound ? 'played' : 'fallback bell'}`);
+  console.log(`phone: ${r.push === null ? 'off' : r.push.ok ? 'sent' : 'FAILED — ' + r.push.error}`);
+  if (r.push && !r.push.ok) process.exitCode = 1;
+}
+
+async function doctor(noTest) {
+  const agents = detectAgents();
+  const enabled = channel => !disabled(channel) && loadConfig().mode !== 'off';
+  console.log('Alektor · Chat ' + (enabled('chat') ? 'ON' : 'OFF') + ' · Code ' + (enabled('code') ? 'ON' : 'OFF'));
+  for (const line of claudeDiagnostics()) console.log(line);
+  const log = path.join(HOME_DIR, 'last-error.txt');
+  if (fs.existsSync(log)) console.log('Last background error: ' + fs.readFileSync(log, 'utf8').trim());
+  if (!agents.size) console.log('No supported agent configuration directories found.');
+  for (const [name, checks] of agents) {
+    console.log(name + ' — ' + checks.join(', '));
+    const channel = checks.some(item => item.startsWith('hooks ')) ? 'code' : 'chat';
+    if (!noTest && enabled(channel)) showResult(await notify({ channel, event: 'info', title: 'Alektor · ' + name, message: 'Test / Δοκιμή', target: target({}, name) }));
+  }
+}
+
 // ---------------------------------------------------------------- MCP server (stdio, JSON-RPC 2.0)
 const MCP_TOOL = {
   name: 'notify_user',
   description:
-    'Alert the human user with beeps on their computer and/or a vibrating push notification on their phone. ' +
-    'Call this when you finish a long task, or BEFORE you stop to wait for the user\'s approval or input, ' +
-    'so a user who stepped away (or fell asleep) knows you need them.',
+    'Call notify_user once at the END of every task, including short tasks, with event="done". ' +
+    'Call it BEFORE asking the user for any approval, clarification or input with event="approval". ' +
+    'Include a short message and the exact chat or session URL in url when known. Never invent a link. ' +
+    'This can play a sound and send a phone alert. It does not grant approval.',
   inputSchema: {
     type: 'object',
     properties: {
       event: {
         type: 'string',
-        enum: ['done', 'approval', 'info'],
-        description: "'done' = task finished, 'approval' = waiting for the user's OK, 'info' = anything else",
+        enum: ['done', 'approval'],
+        description: "'done' = task finished, 'approval' = waiting for user input or approval",
       },
       message: { type: 'string', description: 'Short message for the user (one sentence).' },
       title: { type: 'string', description: 'Optional short title.' },
+      url: { type: 'string', description: 'Exact HTTPS link to this chat, task or session, or a Claude Code app link when known. Omit otherwise.' },
+      conversation_id: { type: 'string', description: 'Claude Desktop conversation ID, only when supplied by the host.' },
+      home_url: { type: 'string', description: 'Optional official HTTPS home of the source app if no session link is available.' },
     },
-    required: ['event'],
+    required: ['event', 'message'],
   },
   annotations: { title: 'Notify user', readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 };
 
-function runMcp() {
-  let buffer = '';
+function runMcp(agent) {
+  let buffer = '', client = '', initialized = false;
+  // Desktop clients can omit clientInfo or advertise a generic MCP host.
+  // The registration is authoritative even when the handshake is ambiguous.
+  const registered = !agent && process.env.ALEKTOR_MCP_SOURCE === 'claude-chat' ? 'Claude Desktop' : registeredName(agent);
   const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
@@ -663,6 +260,7 @@ function runMcp() {
     const isRequest = id !== undefined && id !== null;
     try {
       if (method === 'initialize') {
+        client = String(params?.clientInfo?.name || '').toLowerCase();
         return send({
           jsonrpc: '2.0',
           id,
@@ -670,27 +268,37 @@ function runMcp() {
             protocolVersion: (params && params.protocolVersion) || '2025-06-18',
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: 'alektor', version: VERSION },
-            instructions:
-              'Use notify_user to alert the user when a long task is done or when you need their approval.',
+            instructions: MCP_TOOL.description,
           },
         });
       }
+      if (method === 'notifications/initialized') {
+        initialized = !!client;
+        return;
+      }
       if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} });
-      if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: [MCP_TOOL] } });
+      if (method === 'tools/list') {
+        // A self-test is never evidence that a host loaded the tool.
+        if (initialized && client !== 'alektor-check') {
+          if (/^[0-9a-f]{24}$/.test(agent)) observe(agent);
+          else if (registered === 'Claude Desktop' || /^claude([ -](ai|desktop|for desktop))?$/.test(client)) observe('desktop');
+        }
+        return send({ jsonrpc: '2.0', id, result: { tools: [MCP_TOOL] } });
+      }
       if (method === 'tools/call') {
         const name = params && params.name;
         if (name !== 'notify_user') {
           return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } });
         }
         const a = (params && params.arguments) || {};
-        const r = await notify({ event: a.event, message: a.message, title: a.title });
+        const r = await notify({ channel: 'chat', event: a.event, message: a.message, title: a.title, target: target(a, registered || client, process.env, true) });
         const parts = [];
         if (r.sound !== null) parts.push(`sound: ${r.sound ? 'played' : 'fallback bell'}`);
         if (r.push) parts.push(`phone: ${r.push.ok ? 'sent' : 'failed (' + r.push.error + ')'}`);
         return send({
           jsonrpc: '2.0',
           id,
-          result: { content: [{ type: 'text', text: `User notified (${parts.join(', ') || 'muted'}).` }] },
+          result: { content: [{ type: 'text', text: parts.length ? `User notified (${parts.join(', ')}).` : 'OK (muted).' }] },
         });
       }
       if (isRequest) send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
@@ -708,7 +316,7 @@ function parseFlags(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a.startsWith('--')) {
-      const [k, v] = a.slice(2).split('=');
+      const [k, v] = a.slice(2).split(/=(.*)/s);
       if (v !== undefined) flags[k] = v;
       else if (args[i + 1] !== undefined && !args[i + 1].startsWith('--')) flags[k] = args[++i];
       else flags[k] = true;
@@ -720,9 +328,14 @@ function parseFlags(args) {
 const HELP = `alektor ${VERSION} — wake the human when the AI agent is done or needs approval
 
 Usage:
-  alektor setup [claude|codex|gemini|mcp|all]  Install + hook into your agents (default: all)\n  alektor uninstall                     Remove all alektor hooks / MCP entries
+  alektor setup [chat|claude|codex|gemini|mcp|all]  Install + hook into your agents (default: all)
+  alektor uninstall                  Remove Alektor hooks, MCP entries and shortcuts
+  alektor project-hooks [--test]     Write cloud Claude hooks here or test HTTPS delivery
+  alektor doctor [--no-test]         Inspect integrations, optionally skip delivery tests
+  alektor on|off [chat|code]         Switch MCP, hooks or both (no argument)
+  alektor desktop-install            Install tray / desktop shortcuts
   alektor test                       Send a test alert (beeps + phone)
-  alektor notify [message] [--event done|approval|info] [--title T]
+  alektor notify [message] [--event done|approval|info] [--title T] [--url URL] [--agent NAME]
   alektor phone                      Show how to get alerts on your phone
   alektor config [key value]         Show or change settings
   alektor mcp                        Run as an MCP server (tool: notify_user)
@@ -785,21 +398,9 @@ async function main() {
       const cfg = ensureConfig();
       const script = installSelf();
       console.log(`✔ alektor installed at ${script}`);
-      const step = (label, fn) => {
-        try {
-          const r = fn();
-          if (r) console.log(`✔ ${label}: ${r}`);
-        } catch (e) {
-          console.log(`✘ ${label}: ${e.message}`);
-        }
-      };
-      if (target === 'claude' || target === 'all') step('Claude Code hooks', setupClaude);
-      if (target === 'codex' || target === 'all') step('OpenAI Codex hooks', setupCodex);
-      if (target === 'gemini' || target === 'all') step('Gemini CLI hooks', setupGemini);
-      if (target === 'mcp' || target === 'all') {
-        for (const line of setupMcpClients()) console.log(`✔ MCP tool notify_user added: ${line}`);
-      }
-      console.log('\nAny other agent (Grok, Copilot, Cline, Continue, Zed...) — add this MCP server:');
+      setup(target, process.platform, { automatic: !!flags.installer });
+      if (target === 'chat' || flags.installer) return;
+      console.log('Other agents with MCP can use this configuration:');
       console.log(mcpSnippet());
       console.log('...or let it run the command:  alektor notify --event approval "I need your OK"');
       console.log('\n' + phoneInfo(cfg));
@@ -807,9 +408,41 @@ async function main() {
       console.log('Then run: alektor test');
       return;
     }
+    case '_summary':
+      console.log(summary());
+      return;
+    case '_recheck':
+      if (fs.existsSync(path.join(HOME_DIR, 'desktop-installed'))) {
+        setup('all', process.platform, { automatic: true, silent: true });
+      }
+      return;
+    case 'on':
+    case 'off':
+      if (rest.length > 1 || Object.keys(flags).length) throw new Error('Usage: alektor on|off [chat|code]');
+      switchChannel(cmd === 'on', rest[0]);
+      console.log('Alektor ' + (rest[0] ? rest[0] + ' ' : '') + cmd.toUpperCase());
+      return;
+    case 'project-hooks':
+      if (flags.test) return cloudHook(true);
+      projectHooks(process.cwd());
+      console.log('Review and commit .claude/settings.json and .claude/alektor.cjs. Single-repo cloud sessions only.');
+      console.log('Set ALEKTOR_TOPIC privately in the cloud environment and allow HTTPS to ntfy.sh or set ALEKTOR_SERVER.');
+      console.log('In the cloud run node .claude/alektor.cjs --test to check delivery.');
+      return;
+    case 'doctor':
+      return doctor(flags['no-test']);
+    case 'desktop-install':
+      ensureConfig();
+      installSelf();
+      desktopInstall(true);
+      return;
+    case '_open':
+      return activate(argv[1]);
     case 'uninstall': {
+      desktopInstall(false);
       for (const f of uninstall()) console.log(`✔ removed from ${f}`);
-      console.log('Done. To remove the program too: npm uninstall -g alektor');
+      if (flags.purge && !process.exitCode) removeInstalledFiles();
+      else console.log('To remove the program too: npm uninstall -g alektor');
       return;
     }
     case 'phone': {
@@ -820,7 +453,7 @@ async function main() {
       const cfg = ensureConfig();
       if (rest.length >= 2) {
         const [k, v] = rest;
-        if (!(k in DEFAULTS)) {
+        if (!Object.hasOwn(DEFAULTS, k)) {
           console.error(`Unknown setting: ${k}`);
           process.exitCode = 1;
           return;
@@ -835,42 +468,34 @@ async function main() {
       ensureConfig();
       const cfg = loadConfig();
       const r = await notify({ event: 'info', title: t(cfg).testTitle, message: t(cfg).testMsg });
-      console.log(`sound: ${r.sound === null ? 'off' : r.sound ? 'played' : 'fallback bell'}`);
-      console.log(`phone: ${r.push === null ? 'off' : r.push.ok ? 'sent' : 'FAILED — ' + r.push.error}`);
+      showResult(r);
       return;
     }
     case 'notify': {
       ensureConfig();
       const r = await notify({
         event: flags.event || 'done',
+        target: target({ url: flags.url }, flags.agent),
         title: typeof flags.title === 'string' ? flags.title : undefined,
         message: rest.join(' ') || undefined,
         mode: typeof flags.mode === 'string' ? flags.mode : undefined,
       });
-      if (r.push && !r.push.ok) console.error(`phone: failed — ${r.push.error}`);
+      if (r.push && !r.push.ok) { console.error(`phone: failed — ${r.push.error}`); process.exitCode = 1; }
       return;
     }
-    case 'hook': {
-      const kind = rest[0];
-      if (kind === 'claude') await hookClaude();
-      else if (kind === 'codex') await hookCodex(argv.slice(2));
-      else if (kind === 'codex-hook') await hookCodexHook();
-      else if (kind === 'gemini') await hookGemini();
-      else await hookGeneric();
-      return;
-    }
+    case 'hook':
+      return hook(rest[0], argv.at(-1));
+    case '_deliver':
+      return notify(JSON.parse(await readStdin()), true);
     case '_repeat': {
-      // internal: repeated phone alerts for approvals
-      const p = JSON.parse(Buffer.from(rest[0] || '', 'base64').toString('utf8') || '{}');
+      const p = JSON.parse(await readStdin());
       const cfg = loadConfig();
-      for (let i = 0; i < (p.extra || 0); i++) {
-        await new Promise((r) => setTimeout(r, Math.max(1, cfg.repeatGapSeconds) * 1000));
-        await sendPush(cfg, { title: p.title, message: p.message, event: p.event });
-      }
+      const r = await pushSeries(cfg, p, alertBody(cfg, p), 1);
+      if (r && !r.ok) reportFailure(r.error);
       return;
     }
     case 'mcp':
-      runMcp();
+      runMcp(flags.agent);
       return;
     case 'mcp-config':
       installSelf();
@@ -883,12 +508,20 @@ async function main() {
   }
 }
 
+async function run() {
+  const cmd = process.argv[2];
+  if (!['setup', 'uninstall', 'on', 'off', '_recheck'].includes(cmd)) return main();
+  const unlock = require('./settings').lockSettings(cmd === '_recheck');
+  if (!unlock) return;
+  try { await main(); } finally { unlock(); }
+}
+
 if (require.main === module) {
-  main().catch((e) => {
+  run().catch((e) => {
     // never break the agent: hooks must not fail loudly
     console.error('alektor:', e && e.message ? e.message : e);
-    process.exitCode = 0;
+    process.exitCode = process.argv[2] === 'hook' ? 0 : 1;
   });
 }
 
-module.exports = { notify, buildBeepWav, VERSION };
+module.exports = { notify, buildBeepWav: require('./desktop').buildBeepWav, VERSION };
