@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
-const { home, safeLink } = require('./alerts.cjs');
+const { home, safeLink, disabled } = require('./alerts.cjs');
 const script = path.join(home, 'alektor.js');
 
 /** Build a small WAV file with N short "tik" beeps. */
@@ -79,14 +79,14 @@ const powershell = (name, ...args) => ['-NoProfile', '-NonInteractive', '-Execut
   '-File', path.join(__dirname, name + '.ps1'), ...args];
 const pending = path.join(home, 'open');
 
-function desktopPopup(title, message, target) {
+function desktopPopup(title, message, target, channel) {
   // A slow notification daemon must not keep CLI or MCP responses waiting.
   const child = spawn(process.execPath, [path.join(__dirname, 'desktop.js')], {
     stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true,
   });
   child.on('error', () => {});
   child.stdin.on('error', () => {});
-  child.stdin.end(JSON.stringify({ title, message, target }));
+  child.stdin.end(JSON.stringify({ title, message, target, channel }));
   child.unref();
 }
 
@@ -153,7 +153,8 @@ async function focus(target) {
   }
 }
 
-async function showPopup({ title, message, target }) {
+async function showPopup({ title, message, target, channel }) {
+  if (disabled(channel)) return;
   if (process.platform === 'win32') {
     const uri = saveActivation(target);
     await run('powershell.exe', powershell('toast', 'Show'), {
@@ -185,8 +186,12 @@ function shortcut(command, mac) {
     return '#!/bin/sh\nexec ' + quote(process.execPath) + ' ' + quote(script) + ' ' + command + '\n';
   }
   const quote = value => '"' + value.replace(/(["`$\\])/g, '\\\\$1').replace(/%/g, '%%') + '"';
-  return '[Desktop Entry]\nType=Application\nName=Alektor ' + command.toUpperCase() +
+  return '[Desktop Entry]\nType=Application\nName=Alektor ' + shortcutName(command) +
     '\nIcon=preferences-desktop-notification\nTerminal=false\nExec=' + quote(process.execPath) + ' ' + quote(script) + ' ' + command + '\n';
+}
+function shortcutName(command) {
+  const [action, channel] = command.split(' ');
+  return (channel ? channel[0].toUpperCase() + channel.slice(1) + ' ' : '') + action.toUpperCase();
 }
 function desktopInstall(install) {
   const marker = path.join(home, 'desktop-installed');
@@ -200,8 +205,8 @@ function desktopInstall(install) {
     const mac = process.platform === 'darwin';
     const dir = path.join(os.homedir(), 'Desktop');
     if (install) fs.mkdirSync(dir, { recursive: true });
-    for (const cmd of ['on', 'off', 'test']) {
-      const file = path.join(dir, 'Alektor ' + cmd.toUpperCase() + (mac ? '.command' : '.desktop'));
+    for (const cmd of ['on', 'off', 'test', 'on chat', 'off chat', 'on code', 'off code']) {
+      const file = path.join(dir, 'Alektor ' + shortcutName(cmd) + (mac ? '.command' : '.desktop'));
       if (install) fs.writeFileSync(file, shortcut(cmd, mac), { mode: 0o755 });
       else if (fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(script)) fs.unlinkSync(file);
     }

@@ -8,25 +8,52 @@
 
 **Ελληνικά** · Ο Αλέκτωρ σε ειδοποιεί με ήχο και στο κινητό, ακόμη κι αν κοιτάς το παράθυρο του agent. Δύο επείγουσες ειδοποιήσεις με διαφορά ενός δευτερολέπτου για έγκριση, μία για ολοκλήρωση. Όταν υπάρχει σύνδεσμος, πάτησε την ειδοποίηση για να ανοίξεις την εργασία.
 
-## Download the v2 preview · Λήψη
+## Download the v2.1 preview · Λήψη
 
-The buttons above open GitHub Actions. Sign in, open a successful **Alektor installers** run for the branch you trust and download your OS under **Artifacts**. Extract the ZIP. These preview builds are unsigned. No v2 release has been published.
+The buttons above open GitHub Actions. Artifacts are available only after a successful build. Sign in, open a successful **Alektor installers** run for the branch you trust and download your OS under **Artifacts**. Extract the ZIP. These preview builds are unsigned. No v2.1 release has been published.
 
 Τα κουμπιά ανοίγουν το GitHub Actions. Συνδέσου, διάλεξε επιτυχημένο build και κατέβασε το αρχείο του συστήματός σου από τα **Artifacts**. Αποσυμπίεσε το ZIP.
 
 | System | Install | Controls |
 |---|---|---|
-| Windows | Run **Alektor-Setup.exe**. Node.js LTS installs via winget if needed. | Tray at login, green for on, grey for off. Toggle, Test, Settings, Exit. Start menu → Alektor ON / OFF. |
-| macOS | Open **Alektor.command**. If the ZIP lost executable permissions, run `bash ~/Downloads/Alektor.command`. | Desktop ON, OFF, Test and Uninstall shortcuts |
-| Linux | In the extracted folder run `bash ./alektor-linux.sh`. | Desktop launchers for ON, OFF and Test. Some desktops require “Allow Launching”. |
+| Windows | Run **Alektor-Setup.exe**. Node.js LTS installs via winget if needed. | The tray shows Chat and Code at sign-in. Green means at least one is on. Grey means both are off. Switch either from the tray or Start menu. |
+| macOS | Extract **Alektor-macOS.zip** and open **Install Alektor.app**. The original .command installer also works. | Desktop ON, OFF, Test and Uninstall shortcuts |
+| Linux | Open **alektor-linux.sh** and select Run. Dialogs require Zenity or KDialog. Terminal fallback is available with `bash ./alektor-linux.sh`. | Desktop launchers for ON, OFF and Test. Some desktops require “Allow Launching”. |
 
-Installers explain the changes, save backups, configure hooks and MCP, show the private QR code and link, then send a test. macOS and Linux use your Node.js or download a local copy for x64/arm64 and verify its SHA-256 against Node's manifest. The CLI goes in `~/.local/bin` on these systems.
+**Quit Claude Desktop completely before setup.** Installers explain the changes, save backups, configure hooks and MCP, show the private QR code and link, then send a test. macOS and Linux use your Node.js or download a local copy for x64/arm64 and verify its SHA-256 against Node's manifest. The CLI goes in `~/.local/bin` on these systems.
 
 1. Install ntfy on [iPhone](https://apps.apple.com/app/ntfy/id1625396347) or [Android](https://play.google.com/store/apps/details?id=io.heckel.ntfy). Open **+** and subscribe to the topic shown during setup. The QR opens the topic page. Android also has a direct subscription QR.
 2. Allow notifications, sounds and lock-screen alerts. Continue setup to test. Restart the agents. In Codex, trust Alektor in `/hooks`.
 3. Tap a notification or **Open** to follow the task URL. Your OS decides whether to open the app or browser. Focus, Do Not Disturb, battery restrictions, network access and phone settings can delay or silence alerts.
 
 **Στο κινητό** · Εγκατάστησε το ntfy, πάτησε **+** και βάλε το μυστικό topic που δείχνει η εγκατάσταση. Επίτρεψε ήχο και ειδοποιήσεις στην οθόνη κλειδώματος. Συνέχισε για δοκιμή και άνοιξε ξανά τους agents. Στο Codex αποδέξου το hook με `/hooks`. Για μηνύματα στα ελληνικά, τρέξε `alektor config language el`.
+
+## Claude Chat and Code · Δύο διακόπτες
+
+Both switches start **ON**. Switching works immediately, even in a running MCP session. Upgrades keep previous mute settings.
+
+| Switch | Notifications | Windows Start menu or macOS / Linux desktop |
+|---|---|---|
+| A · Claude Chat | Calls to the `notify_user` MCP tool from Claude Desktop, local Cowork where available, and other MCP clients | **Alektor Chat ON** / **Alektor Chat OFF** |
+| B · Code | Hooks from Claude Code, Codex, Gemini and generic agents | **Alektor Code ON** / **Alektor Code OFF** |
+
+**Ελληνικά** · Κλείσε πλήρως το Claude Desktop πριν από την εγκατάσταση και άνοιξέ το ξανά μετά. Από το εικονίδιο του Alektor ή την Έναρξη αλλάζεις χωριστά τις **συνομιλίες (Chat)** και τον **κώδικα (Code)**. Και οι δύο διακόπτες ξεκινούν ενεργοί. Αν λείπει το εργαλείο, κλείσε το Claude Desktop, επίλεξε **Repair Claude Chat** και άνοιξε ξανά την εφαρμογή. Μια συνομιλία ειδοποιεί μόνο όταν το Claude καλέσει το εργαλείο.
+
+### Check Claude Desktop
+
+1. After reopening Claude Desktop, check **Settings → Desktop app → Extensions → Manage → Local MCP servers**, or **Settings → Developer** in older versions. Look for **alektor**. In the chat's **+ → Connectors** menu check that the tool is available.
+2. Start a new chat. Ask “Call notify_user now with event done and message Test.” Allow the tool if prompted. Try the same in a local Cowork task.
+3. If missing, quit Claude completely. In the Windows tray choose **Repair Claude Chat**, then reopen Claude. The CLI equivalent is `alektor setup chat`. Run `alektor doctor` to see the config paths and test delivery. The local check launches Alektor and verifies `initialize` and `tools/list`. Only Claude can confirm it loaded the server.
+
+Setup registers the local stdio server in `mcpServers.alektor` with absolute paths and preserves unrelated entries. It checks these locations for `claude_desktop_config.json`:
+
+- Windows MSIX — `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude`
+- Windows classic — `%APPDATA%\Claude`. When both files exist, both are updated. An existing shared file stays visible when MSIX has no private copy.
+- macOS — `~/Library/Application Support/Claude`
+
+The tool requests a short message and the known chat URL at every task end and before any approval or input request. Claude decides whether to call it. Host policy, disabled tools and remote sessions can prevent access to a local server. Local Code tabs may also expose the Desktop MCP tool. An explicit MCP call uses Chat even there, and can duplicate an automatic Code hook alert.
+
+Sources — [Anthropic's Desktop data locations](https://claude.com/docs/cowork/hipaa-setup#where-cowork-stores-data), [Claude Desktop local servers](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop), [MCP configuration](https://modelcontextprotocol.io/docs/develop/connect-local-servers), [Windows AppData redirection](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes#appdata-operations-on-windows-10-version-1903-and-later). [MCP bundles](https://claude.com/docs/connectors/building/mcpb) require an installation step in Claude. Alektor uses the supported local JSON configuration directly.
 
 ## CLI setup
 
@@ -41,7 +68,7 @@ alektor test
 alektor doctor
 ```
 
-`setup [claude|codex|gemini|mcp|all]` merges settings. `desktop-install` adds the tray and clickable toast handler on Windows, or shortcuts on macOS and Linux. `doctor` inspects supported configuration directories and command paths, reports missing hooks/MCP, and sends **one labeled test per detected agent** unless muted. A test checks delivery. Trigger a real task in the agent to verify that it trusts and runs the hook.
+`setup [chat|claude|codex|gemini|mcp|all]` merges settings. `desktop-install` adds the tray and clickable toast handler on Windows, or shortcuts on macOS and Linux. `doctor` inspects supported configuration directories and command paths, reports missing hooks/MCP, and sends **one labeled test per detected agent** unless muted. A test checks delivery. Trigger a real task in the agent to verify that it trusts and runs the hook.
 
 ## Which Claude sessions send alerts?
 
@@ -86,7 +113,11 @@ The ntfy [Click header](https://docs.ntfy.sh/publish/#click-action) and **Open**
 ## Settings and removal
 
 ```sh
-alektor off                          # mute immediately
+alektor off chat                     # MCP calls return success silently
+alektor on chat
+alektor off code                     # silence hooks, leave Chat unchanged
+alektor on code
+alektor off                          # mute both
 alektor on                           # resume with the previous configuration
 alektor notify "Build finished" --url "https://example.org/tasks/42"
 alektor notify --event approval "Review needed"
@@ -100,7 +131,7 @@ alektor config repeatGapSeconds 1
 alektor config ntfyServer https://your-server
 ```
 
-Environment overrides include `ALEKTOR_MODE`, `ALEKTOR_BEEPS`, `ALEKTOR_TOPIC`, `ALEKTOR_SERVER`, `ALEKTOR_LANG`, `ALEKTOR_MIN_SECONDS`, `ALEKTOR_REPEAT` and `ALEKTOR_REPEAT_GAP`. The ON/OFF switch uses `~/.alektor/off` independently of the configured mode. Exit closes the Windows tray only.
+Environment overrides include `ALEKTOR_MODE`, `ALEKTOR_BEEPS`, `ALEKTOR_TOPIC`, `ALEKTOR_SERVER`, `ALEKTOR_LANG`, `ALEKTOR_MIN_SECONDS`, `ALEKTOR_REPEAT` and `ALEKTOR_REPEAT_GAP`. Switches use `~/.alektor/off-chat` and `~/.alektor/off-code`. Global mute still uses `~/.alektor/off`. Configured mode `off` mutes all channels. Manual notifications and Test work when either switch is on. Exit closes the Windows tray only.
 
 Remove Alektor through Windows Installed Apps, the macOS Uninstall shortcut or `~/.alektor/uninstall.command` on Linux. For npm installs run `alektor uninstall` then `npm uninstall -g alektor`. Setup keeps `.alektor-backup` copies. Uninstall restores unchanged files exactly and removes Alektor entries from files edited later. Private settings remain for reuse. Remove committed cloud hooks separately.
 
@@ -108,4 +139,4 @@ Remove Alektor through Windows Installed Apps, the macOS Uninstall shortcut or `
 
 Run `npm test` with Node.js 18+. The tests use temporary homes and local servers. They measure hook return, first HTTP receipt and WAV player start against a two-second target. Actual phone arrival and audible playback require a device test. Local hooks launch delivery in the background. Sound and push run in parallel. Each POST has a 1.5 s timeout and one retry on network or transient server failures. A lost acknowledgement can cause duplicate delivery.
 
-On Linux with NSIS installed, run `npm ci --ignore-scripts && npm run build && node --test test/installers.test.js`. The only development dependency encodes QR codes for installers. CI builds three artifacts in `dist/` for a future release. It has read-only repository permissions.
+On Linux with NSIS, zip and unzip installed, run `npm ci --ignore-scripts && npm run build && node --test test/installers.test.js`. The only development dependency encodes QR codes for installers. The local build writes installers to `dist/` for a future release. It has read-only repository permissions.

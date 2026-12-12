@@ -3,12 +3,32 @@ set -euo pipefail
 umask 077
 platform=$(uname -s)
 if [[ "$platform" != "@PLATFORM@" ]]; then echo "This installer is for @PLATFORM@."; exit 1; fi
-echo 'Alektor · Andreas Kariavoulas · MIT'
-echo 'Get sounds and ntfy phone alerts for approvals and finished tasks.'
-echo 'Installs Node.js locally if needed, backs up agent settings, adds hooks, MCP and Desktop shortcuts.'
-echo 'Ήχος και ειδοποιήσεις ntfy για εγκρίσεις και ολοκλήρωση εργασιών.'
-echo 'Εγκαθιστά τοπικά το Node.js αν λείπει, κρατά αντίγραφα και προσθέτει hooks, MCP και συντομεύσεις.'
-read -rp 'Install / Εγκατάσταση [Enter] · Cancel [Ctrl+C] ' _ </dev/tty
+# Finder launches the .app directly. Keep the v2 terminal path on headless systems.
+ui=terminal
+if [[ "$platform" == Darwin ]]; then
+  ui=mac
+elif [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+  if command -v zenity >/dev/null; then ui=zenity
+  elif command -v kdialog >/dev/null; then ui=kdialog; fi
+fi
+dialog() {
+  case "$ui" in
+    mac) osascript -e 'on run argv' -e 'display dialog (item 1 of argv) with title "Alektor" buttons {"Cancel", "OK"} default button "OK" cancel button "Cancel"' -e 'end run' "$1" ;;
+    zenity) zenity --question --title=Alektor --width=480 --ok-label=OK --text="$1" ;;
+    kdialog) kdialog --title Alektor --yesno "$1" ;;
+    terminal) printf '%s\n' "$1"; read -rp 'OK [Enter] · Cancel [Ctrl+C] ' _ </dev/tty ;;
+  esac
+}
+dialog 'Alektor 2.1 · Andreas Kariavoulas · MIT
+
+Quit Claude Desktop first. Get sound and ntfy phone alerts. Setup installs Node.js locally if needed, backs up settings and adds MCP, hooks and Desktop shortcuts. Two switches start ON by default.
+A. Claude Chat (notify_user)
+B. Code (Claude Code, Codex, Gemini hooks)
+
+Κλείσε πλήρως το Claude Desktop. Ήχος και ειδοποιήσεις ntfy στο κινητό. Εγκαθιστά τοπικά το Node.js αν λείπει, κρατά αντίγραφα και προσθέτει MCP, hooks και συντομεύσεις. Οι δύο διακόπτες ξεκινούν ενεργοί.
+Α. Συνομιλίες Claude (notify_user)
+Β. Κώδικας (Claude Code, Codex, Gemini)' || exit 0
+trap 'dialog "Setup failed. Check the network and agent configuration files. / Η εγκατάσταση απέτυχε. Έλεγξε το δίκτυο και τις ρυθμίσεις." || true' ERR
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
@@ -57,6 +77,7 @@ fi
 "$runtime" pair.js --terminal
 if [[ "$platform" == Darwin ]]; then open pair.html || true
 elif [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then xdg-open "$tmp/pair.html" || true; fi
-read -rp 'Subscribe in ntfy, then Enter to test / Μετά την εγγραφή πάτησε Enter για δοκιμή ' _ </dev/tty
+dialog 'Subscribe in ntfy, then click OK to test. Restart Claude Desktop and your agents. Switch Chat or Code from the Desktop.
+Κάνε εγγραφή στο ntfy και πάτησε OK για δοκιμή. Άνοιξε ξανά το Claude Desktop και τους agents. Άλλαξε Chat ή Code από την επιφάνεια εργασίας.' || exit 0
 "$runtime" bin/alektor.js test
 echo 'Restart your agents / Επανεκκίνηση των εφαρμογών. Codex: /hooks'

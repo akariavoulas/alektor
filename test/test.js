@@ -24,6 +24,7 @@ function env(extra = {}) {
   return Object.assign({}, process.env, {
     HOME: home,
     APPDATA: path.join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
     XDG_CONFIG_HOME: path.join(home, '.config'),
     CODEX_HOME: path.join(home, '.codex'),
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'),

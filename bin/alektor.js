@@ -20,7 +20,7 @@ const { home: HOME_DIR, TEXTS, t, disabled, setEnabled, target, alertBody, sendP
 const { removeInstalledFiles, installSelf, setup, mcpEntry, detectAgents, projectHooks, uninstall } = require('./integrations');
 const { playSound, desktopPopup, desktopInstall, activate } = require('./desktop');
 const crypto = require('node:crypto');
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 
 // ---------------------------------------------------------------- config
@@ -104,18 +104,18 @@ async function notify(p = {}, worker = false) {
   const cfg = loadConfig();
   const mode = p.mode || cfg.mode;
   const result = { event: p.event || 'info', sound: null, push: null, popup: false };
-  if (disabled() || mode === 'off') return result;
+  if (disabled(p.channel) || mode === 'off') return result;
   p.target ||= target(p);
   const body = alertBody(cfg, p);
   p.sentAt = Date.now();
   const local = mode === 'sound' || mode === 'both';
   const push = mode === 'push' || mode === 'both';
   // Start the request and all repeats before creating the WAV or popup.
-  const sent = !push ? null : worker ? pushSeries(cfg, p, body) : sendPush(cfg, body);
+  const sent = !push ? null : worker ? pushSeries(cfg, p, body) : sendPush(cfg, body, p.channel);
   if (!worker && push && cfg.topic && repeatCount(cfg, p) > 1) background('_repeat', p);
   const sound = local ? playSound(cfg) : null;
   if (local && cfg.desktopPopup) {
-    desktopPopup(body.title, body.message, p.target);
+    desktopPopup(body.title, body.message, p.target, p.channel);
     result.popup = true;
   }
   [result.push, result.sound] = await Promise.all([sent, sound]);
@@ -136,7 +136,7 @@ async function readStdin() {
 }
 
 async function hook(kind, raw) {
-  if (disabled() || loadConfig().mode === 'off') return;
+  if (disabled('code') || loadConfig().mode === 'off') return;
   let input;
   try { input = JSON.parse((kind === 'codex' ? raw : await readStdin()) || '{}'); } catch { return; }
   let p;
@@ -162,7 +162,7 @@ async function hook(kind, raw) {
   }
   if (p) {
     p.message = p.message ? String(p.message).slice(0, 301) : undefined;
-    background('_deliver', { ...p, target: target(input, kind) });
+    background('_deliver', { ...p, channel: 'code', target: target(input, kind) });
   }
 }
 
@@ -178,14 +178,15 @@ function showResult(r) {
 
 async function doctor() {
   const agents = detectAgents();
-  const active = !disabled() && loadConfig().mode !== 'off';
-  console.log('Alektor ' + (active ? 'ON' : 'OFF') + ' · checking local configurations');
+  const enabled = channel => !disabled(channel) && loadConfig().mode !== 'off';
+  console.log('Alektor · Chat ' + (enabled('chat') ? 'ON' : 'OFF') + ' · Code ' + (enabled('code') ? 'ON' : 'OFF'));
   const log = path.join(HOME_DIR, 'last-error.txt');
   if (fs.existsSync(log)) console.log('Last background error: ' + fs.readFileSync(log, 'utf8').trim());
   if (!agents.size) console.log('No supported agent configuration directories found.');
   for (const [name, checks] of agents) {
     console.log(name + ' — ' + checks.join(', '));
-    if (active) showResult(await notify({ event: 'info', title: 'Alektor · ' + name, message: 'Test / Δοκιμή' }));
+    const channel = checks.some(item => item.startsWith('hooks ')) ? 'code' : 'chat';
+    if (enabled(channel)) showResult(await notify({ channel, event: 'info', title: 'Alektor · ' + name, message: 'Test / Δοκιμή' }));
   }
 }
 
@@ -193,22 +194,23 @@ async function doctor() {
 const MCP_TOOL = {
   name: 'notify_user',
   description:
-    'Alert the human user with beeps on their computer and/or a vibrating push notification on their phone. ' +
-    'Call this when you finish a long task, or BEFORE you stop to wait for the user\'s approval or input, ' +
-    'so a user who stepped away (or fell asleep) knows you need them.',
+    'Call notify_user once at the END of every task, including short tasks, with event="done". ' +
+    'Call it BEFORE asking the user for any approval, clarification or input with event="approval". ' +
+    'Include a short message and the exact chat or session URL in url when known. Never invent a link. ' +
+    'This can play a sound and send a phone alert. It does not grant approval.',
   inputSchema: {
     type: 'object',
     properties: {
       event: {
         type: 'string',
-        enum: ['done', 'approval', 'info'],
-        description: "'done' = task finished, 'approval' = waiting for the user's OK, 'info' = anything else",
+        enum: ['done', 'approval'],
+        description: "'done' = task finished, 'approval' = waiting for user input or approval",
       },
       message: { type: 'string', description: 'Short message for the user (one sentence).' },
       title: { type: 'string', description: 'Optional short title.' },
-      url: { type: 'string', description: 'Exact task or session URL, if provided by the host.' },
+      url: { type: 'string', description: 'Exact chat or session URL when known. Omit otherwise.' },
     },
-    required: ['event'],
+    required: ['event', 'message'],
   },
   annotations: { title: 'Notify user', readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 };
@@ -245,8 +247,7 @@ function runMcp() {
             protocolVersion: (params && params.protocolVersion) || '2025-06-18',
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: 'alektor', version: VERSION },
-            instructions:
-              'Use notify_user to alert the user when a long task is done or when you need their approval.',
+            instructions: MCP_TOOL.description,
           },
         });
       }
@@ -258,14 +259,14 @@ function runMcp() {
           return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } });
         }
         const a = (params && params.arguments) || {};
-        const r = await notify({ event: a.event, message: a.message, title: a.title, target: target(a, client) });
+        const r = await notify({ channel: 'chat', event: a.event, message: a.message, title: a.title, target: target(a, client) });
         const parts = [];
         if (r.sound !== null) parts.push(`sound: ${r.sound ? 'played' : 'fallback bell'}`);
         if (r.push) parts.push(`phone: ${r.push.ok ? 'sent' : 'failed (' + r.push.error + ')'}`);
         return send({
           jsonrpc: '2.0',
           id,
-          result: { content: [{ type: 'text', text: `User notified (${parts.join(', ') || 'muted'}).` }] },
+          result: { content: [{ type: 'text', text: parts.length ? `User notified (${parts.join(', ')}).` : 'OK (muted).' }] },
         });
       }
       if (isRequest) send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
@@ -295,11 +296,11 @@ function parseFlags(args) {
 const HELP = `alektor ${VERSION} — wake the human when the AI agent is done or needs approval
 
 Usage:
-  alektor setup [claude|codex|gemini|mcp|all]  Install + hook into your agents (default: all)
+  alektor setup [chat|claude|codex|gemini|mcp|all]  Install + hook into your agents (default: all)
   alektor uninstall                  Remove Alektor hooks, MCP entries and shortcuts
   alektor project-hooks [--test]     Write cloud Claude hooks here or test HTTPS delivery
   alektor doctor                     Inspect local integrations and test each agent
-  alektor on | off                   Enable or mute alerts without changing settings
+  alektor on|off [chat|code]         Switch MCP, hooks or both (no argument)
   alektor desktop-install            Install tray / desktop shortcuts
   alektor test                       Send a test alert (beeps + phone)
   alektor notify [message] [--event done|approval|info] [--title T] [--url URL]
@@ -366,6 +367,10 @@ async function main() {
       const script = installSelf();
       console.log(`✔ alektor installed at ${script}`);
       setup(target);
+      if (target === 'chat') {
+        console.log('Fully quit and reopen Claude Desktop to reload the MCP server.');
+        return;
+      }
       console.log('Other agents with MCP can use this configuration:');
       console.log(mcpSnippet());
       console.log('...or let it run the command:  alektor notify --event approval "I need your OK"');
@@ -376,8 +381,9 @@ async function main() {
     }
     case 'on':
     case 'off':
-      setEnabled(cmd === 'on');
-      console.log('Alektor ' + cmd.toUpperCase());
+      if (rest.length > 1 || Object.keys(flags).length) throw new Error('Usage: alektor on|off [chat|code]');
+      setEnabled(cmd === 'on', rest[0]);
+      console.log('Alektor ' + (rest[0] ? rest[0] + ' ' : '') + cmd.toUpperCase());
       return;
     case 'project-hooks':
       if (flags.test) return cloudHook(true);

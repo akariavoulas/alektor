@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 const { home, claudeEvents } = require('./alerts.cjs');
 const user = os.homedir();
 const script = path.join(home, 'alektor.js');
@@ -136,13 +137,30 @@ function setupCodex() {
   return '';
 }
 
-function mcpClients() {
-  const base = process.platform === 'win32' ? process.env.APPDATA || path.join(user, 'AppData', 'Roaming')
-    : process.platform === 'darwin' ? path.join(user, 'Library', 'Application Support')
+// Claude Desktop's local stdio servers live in its data directory, not
+// CLAUDE_CONFIG_DIR. See the Anthropic and Microsoft references in README.
+function claudeDesktopFiles(platform, base) {
+  const filename = 'claude_desktop_config.json';
+  const standard = path.join(base, 'Claude', filename);
+  if (platform !== 'win32') return [standard];
+
+  const local = process.env.LOCALAPPDATA || path.join(user, 'AppData', 'Local');
+  const packaged = path.join(local, 'Packages', 'Claude_pzs8sxrjxfjjc');
+  if (!fs.existsSync(packaged)) return [standard];
+  const redirected = path.join(packaged, 'LocalCache', 'Roaming', 'Claude', filename);
+  // MSIX reads its private copy first, then falls back to the real AppData
+  // file. Don't shadow an existing standard config with an empty new one.
+  if (!fs.existsSync(standard)) return [redirected];
+  return fs.existsSync(redirected) ? [redirected, standard] : [standard];
+}
+
+function mcpClients(platform = process.platform) {
+  const base = platform === 'win32' ? process.env.APPDATA || path.join(user, 'AppData', 'Roaming')
+    : platform === 'darwin' ? path.join(user, 'Library', 'Application Support')
       : process.env.XDG_CONFIG_HOME || path.join(user, '.config');
   return [
     ['Cursor', path.join(user, '.cursor/mcp.json')],
-    ['Claude Desktop', path.join(base, 'Claude/claude_desktop_config.json')],
+    ...claudeDesktopFiles(platform, base).map(file => ['Claude Desktop', file]),
     ['Windsurf', path.join(user, '.codeium/windsurf/mcp_config.json')],
     ['Gemini CLI', path.join(user, '.gemini/settings.json')],
     ['Grok Build', grokConfig],
@@ -156,7 +174,31 @@ function grokEntry() {
   return '# alektor begin\n[mcp_servers.alektor]\ncommand = ' + JSON.stringify(entry.command)
     + '\nargs = ' + JSON.stringify(entry.args) + '\n# alektor end\n';
 }
-const ownMcp = entry => Array.isArray(entry?.args) && entry.args[0] === fwd(script) && entry.args[1] === 'mcp';
+const ownMcp = entry => Array.isArray(entry?.args) && typeof entry.args[0] === 'string'
+  && fwd(entry.args[0]) === fwd(script) && entry.args[1] === 'mcp';
+
+// Only probe our own fixed command and arguments. Never execute arbitrary
+// commands or adopt environment settings from an existing client config.
+function verifyDesktopMcp(file) {
+  const entry = json(file).mcpServers?.alektor;
+  if (!ownMcp(entry) || entry.args.length !== 2 || typeof entry.command !== 'string'
+      || fwd(entry.command) !== fwd(process.execPath)) return false;
+  const messages = [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+      protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'alektor-check', version: '1' },
+    } },
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+  ];
+  const probe = spawnSync(process.execPath, [script, 'mcp'], {
+    input: messages.map(m => JSON.stringify(m) + '\n').join(''),
+    encoding: 'utf8', windowsHide: true, timeout: 5000,
+  });
+  if (probe.status !== 0) return false;
+  const replies = probe.stdout.trim().split('\n').map(line => JSON.parse(line));
+  return replies.some(r => r.id === 1 && r.result?.serverInfo?.name === 'alektor')
+    && replies.some(r => r.id === 2 && r.result?.tools?.some(tool => tool.name === 'notify_user'));
+}
 function addMcp(file, key = 'mcpServers', extra) {
   if (file === grokConfig) {
     const raw = read(file).replace(grokBlock, '');
@@ -167,11 +209,11 @@ function addMcp(file, key = 'mcpServers', extra) {
   data[key] ??= {};
   if (Array.isArray(data[key]) || typeof data[key] !== 'object') throw new Error('Invalid ' + key + ' in ' + file);
   if (data[key].alektor && !ownMcp(data[key].alektor)) throw new Error('Existing alektor entry kept in ' + file);
-  data[key].alektor = { ...mcpEntry(), ...extra };
+  data[key].alektor = { ...data[key].alektor, ...mcpEntry(), ...extra };
   save(file, stringify(data));
 }
 
-function setup(target) {
+function setup(target, platform = process.platform) {
   function step(label, fn) {
     try { console.log('✔ ' + label + (fn() || '')); }
     catch (e) { console.error('✘ ' + label + ': ' + e.message); process.exitCode = 1; }
@@ -184,10 +226,17 @@ function setup(target) {
       if (kind === 'codex-hook') return setupCodex();
     });
   }
-  if (target === 'all' || target === 'mcp') {
-    for (const [name, file, key, extra] of mcpClients()) {
-      if (fs.existsSync(path.dirname(file)) || onPath(name)) step(name + ' MCP ' + file, () => addMcp(file, key, extra));
-    }
+  for (const [name, file, key, extra] of mcpClients(platform)) {
+    const desktop = name === 'Claude Desktop';
+    if (target !== 'all' && target !== 'mcp' && !(desktop && ['chat', 'claude'].includes(target))) continue;
+    // A fresh Windows/macOS install may have no settings directory yet.
+    if (!(desktop && ['win32', 'darwin'].includes(platform)) && !fs.existsSync(path.dirname(file)) && !onPath(name)) continue;
+    step(name + ' MCP ' + file, () => {
+      if (!desktop) return addMcp(file, key, extra);
+      addMcp(file, key, { command: process.execPath, args: [script, 'mcp'] });
+      if (!verifyDesktopMcp(file)) throw new Error('Alektor did not advertise notify_user over stdio');
+      return ' (notify_user verified)';
+    });
   }
 }
 
@@ -205,7 +254,7 @@ function onPath(name) {
     } catch { return false; }
   }));
 }
-function detectAgents() {
+function detectAgents(platform = process.platform) {
   const agents = new Map();
   function inspect(name, file, label, check) {
     if (!fs.existsSync(path.dirname(file)) && !onPath(name)) return;
@@ -223,14 +272,19 @@ function detectAgents() {
     });
     if (kind === 'codex-hook') inspect(name, codexConfig, 'notify', () => read(codexConfig).includes(codexLine));
   }
-  for (const [name, file, key = 'mcpServers'] of mcpClients()) {
-    inspect(name, file, 'MCP', () => file === grokConfig ? read(file).includes(grokEntry()) : ownMcp(json(file)[key]?.alektor));
+  for (const [name, file, key = 'mcpServers'] of mcpClients(platform)) {
+    if (name === 'Claude Desktop') {
+      inspect(name, file, 'MCP', () => verifyDesktopMcp(file));
+      if (agents.has(name)) agents.get(name).push(file);
+    } else {
+      inspect(name, file, 'MCP', () => file === grokConfig ? read(file).includes(grokEntry()) : ownMcp(json(file)[key]?.alektor));
+    }
   }
   return agents;
 }
 
-function uninstall() {
-  const clients = mcpClients();
+function uninstall(platform = process.platform) {
+  const clients = mcpClients(platform);
   const files = new Set([codexConfig, ...hookAgents.map(a => a[1]), ...clients.map(c => c[1])]);
   const removed = [];
   for (const file of files) {

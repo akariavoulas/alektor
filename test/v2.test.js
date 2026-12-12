@@ -18,7 +18,7 @@ const linux = process.platform === 'linux';
 const base = process.platform === 'win32' ? join('AppData') :
   process.platform === 'darwin' ? join('Library/Application Support') : join('.config');
 function env(dir = tmp) {
-  return { ...process.env, HOME: dir, USERPROFILE: dir, APPDATA: path.join(dir, 'AppData'),
+  return { ...process.env, HOME: dir, USERPROFILE: dir, APPDATA: path.join(dir, 'AppData'), LOCALAPPDATA: path.join(dir, 'Local'),
     XDG_CONFIG_HOME: path.join(dir, '.config'), CLAUDE_CONFIG_DIR: path.join(dir, '.claude'),
     CODEX_HOME: path.join(dir, '.codex'), ALEKTOR_MODE: 'push', ALEKTOR_TOPIC: 'private-test-topic',
     ALEKTOR_REPEAT: '2', ALEKTOR_REPEAT_GAP: '1', ALEKTOR_LANG: 'en', ALEKTOR_MIN_SECONDS: '0',

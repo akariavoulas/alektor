@@ -1,4 +1,4 @@
-param([ValidateSet('Install','Remove','Tray','on','off')]$Action, [string]$Node)
+param([ValidateSet('Install','Remove','Tray','on','off')]$Action, [string]$Node, [ValidateSet('chat','code')]$Channel)
 $ErrorActionPreference = 'Stop'
 $Root = Join-Path $env:USERPROFILE '.alektor'
 $Cli = Join-Path $Root 'alektor.js'
@@ -8,14 +8,31 @@ $App = 'HKCU:\Software\Classes\AppUserModelId\Alektor.Notify'
 $Startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Alektor.lnk'
 $Menus = [Environment]::GetFolderPath('Programs')
 $Shell = New-Object -ComObject WScript.Shell
-function New-AlektorShortcut($File, $Mode) {
+function New-AlektorShortcut($File, $Mode, $Scope) {
     $Link = $Shell.CreateShortcut($File)
     $Link.TargetPath = Join-Path $PSHOME 'powershell.exe'
     $Link.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + (Join-Path $Root 'windows.ps1') + '" ' + $Mode + ' "' + $Node + '"'
+    if ($Scope) { $Link.Arguments += ' ' + $Scope }
     $Link.WindowStyle = 7
     $Link.Save()
 }
+$Switches = @('Chat','Code')
 if ($Action -eq 'Install') {
+    # Give the v2 tray a chance to exit and release its single-instance mutex.
+    $Marker = Join-Path $Root 'desktop-installed'
+    try {
+        $Existing = [Threading.Mutex]::OpenExisting('Local\AlektorTray')
+        Remove-Item $Marker -ErrorAction SilentlyContinue
+        try {
+            if ($Existing.WaitOne(5000)) { $Existing.ReleaseMutex() }
+        } catch [Threading.AbandonedMutexException] {
+            $Existing.ReleaseMutex()
+        } finally {
+            $Existing.Dispose()
+            New-Item $Marker -ItemType File -Force | Out-Null
+        }
+    } catch [Threading.WaitHandleCannotBeOpenedException] {}
+
     New-Item -Path $Protocol -Force | Out-Null
     Set-Item $Protocol -Value 'URL:Alektor'
     New-ItemProperty $Protocol -Name 'URL Protocol' -Value '' -Force | Out-Null
@@ -26,17 +43,26 @@ if ($Action -eq 'Install') {
     New-AlektorShortcut $Startup 'Tray'
     foreach ($Mode in 'on','off') {
         New-AlektorShortcut (Join-Path $Menus ('Alektor ' + $Mode.ToUpper() + '.lnk')) $Mode
+        foreach ($Switch in $Switches) {
+            $File = Join-Path $Menus ("Alektor $Switch " + $Mode.ToUpper() + '.lnk')
+            New-AlektorShortcut $File $Mode $Switch.ToLowerInvariant()
+        }
     }
     Start-Process $Startup
     exit 0
 }
 if ($Action -eq 'Remove') {
     Remove-Item $Startup, (Join-Path $Menus 'Alektor ON.lnk'), (Join-Path $Menus 'Alektor OFF.lnk') -ErrorAction SilentlyContinue
+    foreach ($Switch in $Switches) {
+        foreach ($Mode in 'ON','OFF') {
+            Remove-Item (Join-Path $Menus "Alektor $Switch $Mode.lnk") -ErrorAction SilentlyContinue
+        }
+    }
     Remove-Item $Protocol, $App -Recurse -ErrorAction SilentlyContinue
     exit 0
 }
 if ($Action -ne 'Tray') {
-    & $Node $Cli $Action
+    if ($Channel) { & $Node $Cli $Action $Channel } else { & $Node $Cli $Action }
     exit $LASTEXITCODE
 }
 
@@ -63,21 +89,37 @@ $Green = New-AlektorIcon ([Drawing.Brushes]::LimeGreen)
 $Grey = New-AlektorIcon ([Drawing.Brushes]::Gray)
 $Tray = New-Object Windows.Forms.NotifyIcon
 $Tray.ContextMenuStrip = New-Object Windows.Forms.ContextMenuStrip
-$Toggle = $Tray.ContextMenuStrip.Items.Add('Toggle')
-function Update-AlektorTray {
-    if (Test-Path $Off) {
-        $Tray.Icon = $Grey
-        $Tray.Text = 'Alektor OFF'
-        $Toggle.Text = 'Turn ON'
-    } else {
-        $Tray.Icon = $Green
-        $Tray.Text = 'Alektor ON'
-        $Toggle.Text = 'Turn OFF'
-    }
+$ChatItem = $Tray.ContextMenuStrip.Items.Add('Claude Chat')
+$CodeItem = $Tray.ContextMenuStrip.Items.Add('Code')
+function Get-AlektorState($Scope) {
+    if ((Test-Path $Off) -or (Test-Path (Join-Path $Root "off-$Scope"))) { return 'OFF' }
+    return 'ON'
 }
-$Toggle.Add_Click({
-    if (Test-Path $Off) { & $Node $Cli on } else { & $Node $Cli off }
+function Update-AlektorTray {
+    $Chat = Get-AlektorState 'chat'
+    $Code = Get-AlektorState 'code'
+    $ChatItem.Checked = $Chat -eq 'ON'
+    $CodeItem.Checked = $Code -eq 'ON'
+    $ChatItem.Text = "Claude Chat  [$Chat]"
+    $CodeItem.Text = "Code  [$Code]"
+    $Tray.Text = "Alektor | Chat $Chat | Code $Code"
+    if ($ChatItem.Checked -or $CodeItem.Checked) { $Tray.Icon = $Green }
+    else { $Tray.Icon = $Grey }
+}
+function Switch-AlektorChannel($Scope) {
+    if ((Get-AlektorState $Scope) -eq 'ON') { & $Node $Cli off $Scope }
+    else { & $Node $Cli on $Scope }
     Update-AlektorTray
+}
+$ChatItem.Add_Click({ Switch-AlektorChannel 'chat' })
+$CodeItem.Add_Click({ Switch-AlektorChannel 'code' })
+$Tray.ContextMenuStrip.Items.Add('Repair Claude Chat').Add_Click({
+    & $Node $Cli setup chat | Out-Null
+    if ($LASTEXITCODE) {
+        [Windows.Forms.MessageBox]::Show("Check the Claude Desktop configuration. An invalid or conflicting entry was kept.", 'Alektor') | Out-Null
+    } else {
+        [Windows.Forms.MessageBox]::Show("Alektor verified notify_user. Fully quit and reopen Claude Desktop.", 'Alektor') | Out-Null
+    }
 })
 $Tray.ContextMenuStrip.Items.Add('Test').Add_Click({ Start-Process $Node -ArgumentList ('"' + $Cli + '" test') -WindowStyle Hidden })
 $Tray.ContextMenuStrip.Items.Add('Settings').Add_Click({ Start-Process notepad.exe -ArgumentList ('"' + (Join-Path $Root 'config.json') + '"') })

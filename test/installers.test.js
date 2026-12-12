@@ -65,3 +65,44 @@ test('install on Linux in a temporary home, show local QR + link, deliver test, 
   assert.ok(!fs.existsSync(cli));
   assert.ok(!fs.existsSync(path.join(home, 'Desktop/Alektor OFF.desktop')));
 });
+
+test('macOS app contains a Finder launcher and both graphical installers explain the two switches', () => {
+  const zip = path.join(dist, 'Alektor-macOS.zip');
+  function extract(file) {
+    return execFileSync('unzip', ['-p', zip, 'Install Alektor.app/Contents/' + file], { encoding: 'utf8' });
+  }
+  assert.match(extract('Info.plist'), /CFBundleExecutable<\/key><string>install<\/string>/);
+  assert.equal(extract('MacOS/install'), read(path.join(dist, 'Alektor.command')));
+  const windows = read(path.resolve(__dirname, '../installer/alektor.nsi'));
+  assert.match(windows, /nsExec::Exec .*WindowStyle Hidden/);
+  for (const script of [windows, extract('MacOS/install'), read(path.join(dist, 'alektor-linux.sh'))]) {
+    assert.match(script, /Claude Chat.*notify_user/);
+    assert.match(script, /Code .*Codex, Gemini/);
+    assert.match(script, /Συνομιλίες Claude/);
+    assert.match(script, /Κώδικας/);
+    assert.match(script, /ON by default/);
+  }
+});
+
+test('Linux graphical setup runs without a terminal, including local MCP registration', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'alektor-gui-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const bin = path.join(home, 'bin');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(path.join(home, '.config/Claude'), { recursive: true });
+  fs.writeFileSync(path.join(bin, 'zenity'), '#!/bin/sh\necho "$@" >> "$HOME/dialogs"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'xdg-open'), '#!/bin/sh\ncp "$1" "$HOME/qr.html"\n', { mode: 0o755 });
+  const result = execFileSync('bash', [path.join(dist, 'alektor-linux.sh')], {
+    env: { HOME: home, DISPLAY: 'local', PATH: bin + ':' + process.env.PATH, ALEKTOR_MODE: 'off' },
+    timeout: 15000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  assert.match(result, /notify_user verified/);
+  assert.match(read(path.join(home, 'dialogs')), /Claude Chat[\s\S]*Κώδικας[\s\S]*Subscribe in ntfy/);
+  assert.match(read(path.join(home, 'qr.html')), /data:image\/gif/);
+  const config = JSON.parse(read(path.join(home, '.config/Claude/claude_desktop_config.json')));
+  assert.equal(config.mcpServers.alektor.args[1], 'mcp');
+  for (const channel of ['Chat', 'Code']) {
+    assert.ok(!fs.existsSync(path.join(home, '.alektor/off-' + channel.toLowerCase())));
+    assert.ok(fs.existsSync(path.join(home, 'Desktop/Alektor ' + channel + ' OFF.desktop')));
+  }
+});

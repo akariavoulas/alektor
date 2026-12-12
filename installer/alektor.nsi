@@ -9,7 +9,7 @@ UninstPage uninstConfirm
 UninstPage instfiles
 !define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\Alektor"
 Function .onInit
-  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "Alektor • Andreas Kariavoulas • MIT$\r$\n$\r$\nSound and ntfy phone alerts when AI needs approval or finishes. Installs Node.js LTS via winget if needed. Backs up agent settings, adds hooks, MCP, Start shortcuts and a tray icon at sign-in.$\r$\n$\r$\nΉχος και ειδοποιήσεις ntfy όταν ο agent ζητά έγκριση ή τελειώνει. Εγκαθιστά Node.js αν λείπει, κρατά αντίγραφα ρυθμίσεων και προσθέτει hooks, MCP, συντομεύσεις και εικονίδιο κατά τη σύνδεση." IDOK +2
+  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "Alektor 2.1 • Andreas Kariavoulas • MIT$\r$\n$\r$\nQuit Claude Desktop first. Alektor adds sound and ntfy phone alerts, Node.js via winget if needed, settings backups, MCP, hooks and a tray at sign-in.$\r$\n$\r$\nTwo switches in the tray and Start menu, both ON by default:$\r$\nA. Claude Chat (notify_user)$\r$\nB. Code (Claude Code, Codex, Gemini hooks)$\r$\n$\r$\nΚλείσε πλήρως το Claude Desktop. Το Alektor προσθέτει ήχο και ειδοποιήσεις ntfy, Node.js αν λείπει, αντίγραφα ρυθμίσεων, MCP, hooks και εικονίδιο κατά τη σύνδεση.$\r$\n$\r$\nΔύο διακόπτες στο εικονίδιο και στην Έναρξη, αρχικά ενεργοί:$\r$\nΑ. Συνομιλίες Claude (notify_user)$\r$\nΒ. Κώδικας (Claude Code, Codex, Gemini)" IDOK +2
   Abort
 FunctionEnd
 Section
@@ -25,12 +25,14 @@ Section
   File "qrcode.js"
   File "pair.js"
   File "windows.ps1"
-  ExecWait 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\windows.ps1"' $0
+  nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\windows.ps1"'
+  Pop $0
   StrCmp $0 0 +2
   Abort
 SectionEnd
 Section "Uninstall"
-  ExecWait 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$INSTDIR\windows.ps1" -Uninstall' $0
+  nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$INSTDIR\windows.ps1" -Uninstall'
+  Pop $0
   StrCmp $0 0 +2
   Abort
   DeleteRegKey HKCU "${UninstallKey}"

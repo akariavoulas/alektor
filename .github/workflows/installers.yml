@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: sudo apt-get update && sudo apt-get install -y nsis
+      - run: sudo apt-get update && sudo apt-get install -y nsis zip unzip
       - run: npm ci --ignore-scripts
       - run: npm run build
       - run: node --test test/installers.test.js
@@ -40,7 +40,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Alektor-macOS
-          path: dist/Alektor.command
+          path: |
+            dist/Alektor-macOS.zip
+            dist/Alektor.command
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

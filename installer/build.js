@@ -21,6 +21,13 @@ try {
     fs.writeFileSync(path.join(dist, file), script, { mode: 0o755 });
     run('bash', '-n', path.join(dist, file));
   }
+  const app = 'Install Alektor.app';
+  const contents = path.join(stage, app, 'Contents');
+  fs.mkdirSync(path.join(contents, 'MacOS'), { recursive: true });
+  fs.writeFileSync(path.join(contents, 'Info.plist'), read('Info.plist'));
+  fs.copyFileSync(path.join(dist, 'Alektor.command'), path.join(contents, 'MacOS', 'install'));
+  run('zip', '-qr', 'Alektor-macOS.zip', app);
+  fs.copyFileSync(path.join(stage, 'Alektor-macOS.zip'), path.join(dist, 'Alektor-macOS.zip'));
   // Windows PowerShell 5.1 needs a BOM to read the Greek strings.
   fs.writeFileSync(path.join(stage, 'windows.ps1'), '\uFEFF' + read('windows.ps1'));
   fs.writeFileSync(path.join(stage, 'alektor.nsi'), read('alektor.nsi'));

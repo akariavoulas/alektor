@@ -9,14 +9,31 @@ const home = path.join(os.homedir(), '.alektor');
 const sessions = path.join(home, 'sessions');
 const offFile = path.join(home, 'off');
 
-function disabled() {
-  return fs.existsSync(offFile) || process.env.ALEKTOR_MODE === 'off';
+const muted = { chat: path.join(home, 'off-chat'), code: path.join(home, 'off-code') };
+
+function disabled(channel) {
+  if (process.env.ALEKTOR_MODE === 'off' || fs.existsSync(offFile)) return true;
+  // Manual tests and direct notifications work if either switch is on.
+  return channel ? fs.existsSync(muted[channel]) : Object.values(muted).every(file => fs.existsSync(file));
 }
 
-function setEnabled(enabled) {
+function setEnabled(enabled, channel) {
+  if (channel !== undefined && !Object.hasOwn(muted, channel)) throw new Error('Choose chat or code');
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  if (enabled) fs.rmSync(offFile, { force: true });
-  else fs.writeFileSync(offFile, '');
+  if (!channel) {
+    // Preserve the v2 global switch, including the muted state on upgrade.
+    if (!enabled) fs.writeFileSync(offFile, '');
+    for (const file of Object.values(muted)) fs.rmSync(file, { force: true });
+    if (enabled) fs.rmSync(offFile, { force: true });
+  } else if (enabled) {
+    if (fs.existsSync(offFile)) {
+      fs.writeFileSync(muted[channel === 'chat' ? 'code' : 'chat'], '');
+      fs.rmSync(offFile, { force: true });
+    }
+    fs.rmSync(muted[channel], { force: true });
+  } else {
+    fs.writeFileSync(muted[channel], '');
+  }
 }
 
 const TEXTS = {
@@ -147,7 +164,7 @@ async function post(server, body, cloud) {
   return res.status;
 }
 
-async function sendPush(cfg, body) {
+async function sendPush(cfg, body, channel) {
   if (!cfg.topic) return { ok: false, error: 'Set ALEKTOR_TOPIC in the cloud environment or run alektor setup locally' };
   let server;
   try {
@@ -158,7 +175,7 @@ async function sendPush(cfg, body) {
   }
   let status;
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (disabled()) return null;
+    if (disabled(channel)) return null;
     try {
       status = await post(server.href.replace(/\/+$/, ''), body, cfg.cloud);
       if (status >= 200 && status < 300) return { ok: true };
@@ -182,7 +199,7 @@ async function pushSeries(cfg, p, body, start = 0) {
   const results = await Promise.all(Array.from({ length: count - start }, async (_, index) => {
     const delay = (index + start) * gap - (Date.now() - (p.sentAt || Date.now()));
     if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
-    return sendPush(cfg, body);
+    return sendPush(cfg, body, p.channel);
   }));
   return results.find(r => r && !r.ok) || results[0];
 }
@@ -251,7 +268,7 @@ function reportFailure(message) {
 
 async function cloudHook(test = false) {
   const env = process.env;
-  if (disabled()) {
+  if (disabled('code')) {
     if (test) console.log('Alektor OFF');
     return;
   }
@@ -270,6 +287,7 @@ async function cloudHook(test = false) {
   }
   const p = test ? { event: 'info', title: t(cfg).testTitle, message: t(cfg).testMsg } : claudeEvent(input, cfg);
   if (!p) return;
+  p.channel = 'code';
   p.target = target(input, 'claude');
   const r = await pushSeries(cfg, p, alertBody(cfg, p));
   if (r && !r.ok) {
