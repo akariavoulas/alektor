@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0 — Unreleased
+
+- Restart Claude Desktop automatically after one bilingual warning on Windows. Request a graceful close before ending only verified Desktop processes for the current user session. Keep the CLI and unrelated processes running.
+- Send exact task URLs or service home links through ntfy. Use canonical Codex thread links and VS Code project paths on desktop without sending local identifiers to the phone.
+- Show a clickable Windows card if the toast fails. Route clicks through the source window on Windows, macOS and Linux and dismiss an active match without reopening it.
+
 ## 2.2.0 — Unreleased
 
 - Discover Windows Claude Desktop profiles under `Claude-Data` before legacy MSIX and roaming paths. Keep unrelated bytes intact, save private snapshots, refuse invalid configurations and replace files atomically.

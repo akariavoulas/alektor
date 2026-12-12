@@ -8,9 +8,9 @@
 
 **Ελληνικά** · Ο Αλέκτωρ σε ειδοποιεί με ήχο και στο κινητό, ακόμη κι αν κοιτάς το παράθυρο του agent. Δύο επείγουσες ειδοποιήσεις με διαφορά ενός δευτερολέπτου για έγκριση, μία για ολοκλήρωση. Όταν υπάρχει σύνδεσμος, πάτησε την ειδοποίηση για να ανοίξεις την εργασία.
 
-## Download the v2.2 preview · Λήψη
+## Download the v2.3 preview · Λήψη
 
-The buttons above open GitHub Actions. Artifacts are available only after a successful build. Sign in, open a successful **Alektor installers** run for the branch you trust and download your OS under **Artifacts**. Extract the ZIP. These preview builds are unsigned. No v2.2 release has been published.
+The buttons above open GitHub Actions. Artifacts are available only after a successful build. Sign in, open a successful **Alektor installers** run for the branch you trust and download your OS under **Artifacts**. Extract the ZIP. These preview builds are unsigned. No v2.3 release has been published.
 
 Τα κουμπιά ανοίγουν το GitHub Actions. Συνδέσου, διάλεξε επιτυχημένο build και κατέβασε το αρχείο του συστήματός σου από τα **Artifacts**. Αποσυμπίεσε το ZIP.
 
@@ -37,7 +37,7 @@ Both switches start **ON**. Upgrades keep previous mute settings. Turning Chat o
 | A · Claude Chat | Calls to the `notify_user` MCP tool from Claude Desktop, local Cowork where available, and other MCP clients | **Alektor Chat ON** / **Alektor Chat OFF** |
 | B · Code | Hooks from Claude Code, Codex, Gemini and generic agents | **Alektor Code ON** / **Alektor Code OFF** |
 
-**Ελληνικά** · Το Alektor βρίσκει τις υποστηριζόμενες εφαρμογές και ρυθμίζει τις ειδοποιήσεις χωρίς τερματικό. Οι διακόπτες **Chat** και **Code** λειτουργούν ανεξάρτητα από το εικονίδιο ή την Έναρξη. Ο διακόπτης Chat προσθέτει ή αφαιρεί το Alektor από το Claude Desktop. Αν το Claude είναι ανοιχτό στα Windows, αποθήκευσε την εργασία σου. Με το OK το Alektor ζητά να κλείσει η εφαρμογή και την ανοίγει ξανά μετά την αλλαγή. Αν μείνει στο παρασκήνιο, θα ζητηθεί πλήρης έξοδος. Αν χαθεί η ρύθμιση, γίνεται μία δεύτερη προσπάθεια.
+**Ελληνικά** · Το Alektor βρίσκει τις υποστηριζόμενες εφαρμογές και ρυθμίζει τις ειδοποιήσεις χωρίς τερματικό. Οι διακόπτες **Chat** και **Code** λειτουργούν ανεξάρτητα από το εικονίδιο ή την Έναρξη. Ο διακόπτης Chat προσθέτει ή αφαιρεί το Alektor από το Claude Desktop. Αν το Claude είναι ανοιχτό στα Windows, αποθήκευσε την εργασία σου. **Με ένα OK το Alektor κλείνει αυτόματα το Claude Desktop και το ανοίγει ξανά μετά την αλλαγή.** Αν η εφαρμογή μείνει στο παρασκήνιο για τέσσερα δευτερόλεπτα, το Alektor τερματίζει τις αναγνωρισμένες διεργασίες της. Μια εργασία σε εξέλιξη μπορεί να διακοπεί. Το Claude Code CLI εξαιρείται. Αν χαθεί η ρύθμιση, γίνεται μία δεύτερη προσπάθεια.
 
 Η τελική σύνοψη ξεχωρίζει **επιβεβαιωμένη επικοινωνία**, **ρύθμιση που περιμένει πρώτη επικοινωνία**, εκκρεμότητες και αποτυχίες. Μετά τη σύνδεση στα Windows και κάθε πέντε λεπτά, όσο λειτουργεί το εικονίδιο, το Alektor ξαναψάχνει για νέες εφαρμογές και επαναφέρει ρυθμίσεις που χάθηκαν. Ο αυτόματος έλεγχος δεν κλείνει εφαρμογές. Για αλλαγές στο ανοιχτό Claude περιμένει τον επόμενο έλεγχο με την εφαρμογή κλειστή.
 
@@ -45,9 +45,11 @@ Both switches start **ON**. Upgrades keep previous mute settings. Turning Chat o
 
 Windows checks every direct profile containing `claude_desktop_config.json` in **`%LOCALAPPDATA%\Claude-Data\*`** first. Claude Desktop 19.9903.1 MSIX used `Claude-Data\claude_pzs8sxrjxfjjc` on the reported Windows 11 installation. The name is discovered. The legacy `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude` and `%APPDATA%\Claude` locations are fallbacks. macOS uses `~/Library/Application Support/Claude`.
 
-Alektor validates the JSON, backs up each distinct Claude file in `~/.alektor/backups` and edits only `mcpServers.alektor` with an atomic replacement. Other settings keep their original bytes, including large numeric IDs. It refuses invalid JSON and unrelated entries with the same name. Windows setup and Chat changes ask before closing Claude, reload settings after shutdown, restart a previously running app, then check again. If Claude rewrites the entry, Alektor retries once and reports the result. If closing the window leaves Claude in the tray, the dialog asks for Quit. The tray also has **Repair Claude Chat**.
+Alektor validates the JSON, backs up each distinct Claude file in `~/.alektor/backups` and edits only `mcpServers.alektor` with an atomic replacement. Other settings keep their original bytes, including large numeric IDs. It refuses invalid JSON and unrelated entries with the same name. The tray also has **Repair Claude Chat**.
 
-At Windows sign-in the tray starts a hidden check after 30 seconds, then checks every five minutes for new clients and settings lost to updates. It waits for a check when Claude is closed to change that file in the background. Exit stops the checks. No app is forcibly terminated.
+**Save running tasks first.** Windows setup and Chat changes ask once before restarting Claude Desktop. An upgrade reloads the running MCP server even when the configuration file is unchanged. Alektor requests a normal close on the app's windows. After four seconds it can end remaining processes with the verified Desktop executable, owner and Windows session. A running task may be interrupted. Claude Code CLI processes and unrelated children are excluded. If the identity or exit cannot be confirmed, the update stops. Alektor reloads settings after shutdown, reopens the previously running app, checks the entry and retries once on a rewrite.
+
+At Windows sign-in the tray starts a hidden check after 30 seconds, then checks every five minutes for new clients and settings lost to updates. It waits for a check when Claude is closed to change that file in the background. Exit stops the checks. Background checks never close apps.
 
 The installer distinguishes actual contact from local verification. A successful local MCP probe launches only Alektor and checks `initialize` and `tools/list`. Host contact requires an external MCP handshake and tool listing or an observed hook invocation. Alektor records a local timestamp, without the chat content. Many clients connect only on first use, allow tools only after consent, or expose no local configuration. No common MCP API can install tools into every app, check every remote session or force a model to call a tool.
 
@@ -103,11 +105,26 @@ The helper needs Node 18+ and uses system curl when an HTTPS proxy is configured
 - Other local clients can be discovered through existing `mcp.json`, `.mcp.json`, `mcp_config.json` or `mcp-config.json` files containing an `mcpServers` object under app configuration roots and their profiles. Alektor does not scan arbitrary projects. Unsupported storage formats, admin policy, disabled hooks, existing custom commands and isolated cloud apps can limit automation. Codex may require trust in `/hooks`.
 - For a client without hooks, ask the agent to call `notify_user` with `event` set to `approval` or `done`, plus `message` and the session `url` when available. Avoid requesting a second MCP notification when hooks already handle the same event.
 
-## Open the right task
+## Tap to return · Πάτησε για επιστροφή
 
-Alektor reads session, task or thread URLs from the event or environment, including `CLAUDE_CODE_SESSION_URL`, `CODEX_TASK_URL`, `CODEX_THREAD_URL` and `ALEKTOR_URL`. Claude's [Remote Control and cloud session IDs](https://code.claude.com/docs/en/env-vars) also supply real links. A local UUID alone doesn't identify a web task.
+**Ελληνικά** · Πάτησε την ειδοποίηση του κινητού ή το **Open**. Αν ο agent στείλει σύνδεσμο, ανοίγει η συγκεκριμένη συνομιλία ή εργασία. Χωρίς σύνδεσμο, ανοίγει η γνωστή αρχική σελίδα της υπηρεσίας. Το κινητό επιλέγει εφαρμογή ή browser. Στο iPhone πάτησε απευθείας την ειδοποίηση. Η επιλογή μέσα στο ιστορικό του ntfy μπορεί να ανοίξει το ίδιο το ntfy.
 
-The ntfy [Click header](https://docs.ntfy.sh/publish/#click-action) and **Open** action prefer HTTPS. Supply `vscode_uri` or `terminal_uri` for a desktop handler. Without a link, desktop activation tries the window PID, title or application. Set `ALEKTOR_WINDOW_PID` or `ALEKTOR_WINDOW_TITLE` for ambiguous windows. Windows uses native toasts. macOS uses terminal-notifier if installed or the native notification API. Linux needs notify-send with action support and wmctrl for focusing X11 windows. Accessibility permissions and Wayland can restrict activation.
+Στον υπολογιστή το Alektor εμφανίζει κείμενο και αναζητά το παράθυρο της εργασίας. Αν το παράθυρο είναι ήδη μπροστά, το πάτημα απλώς κλείνει την ειδοποίηση. Το Codex μπορεί να ανοίξει τοπικό νήμα από το αναγνωριστικό του. Το Claude Code μπορεί να ανοίξει συνεδρία Remote Control ή cloud. Τα τοπικά ID του Claude Code και του Gemini CLI δεν δίνουν σύνδεσμο κινητού. Για Chat, Cowork, Cursor και άλλους agents χρειάζεται ο πραγματικός σύνδεσμος για να ανοίξει η ακριβής εργασία.
+
+The default mode sends text to both screens. Alektor sends the same HTTPS destination in ntfy's [click field and headers](https://docs.ntfy.sh/publish/#click-action) and **Open** action. [iOS](https://github.com/binwiederhier/ntfy-ios/blob/main/ntfy/App/AppDelegate.swift) and [Android](https://github.com/binwiederhier/ntfy-android/blob/main/app/src/main/java/io/heckel/ntfy/msg/NotificationService.kt) hand the link to the OS. Tap the notification directly. App associations, sign-in and the agent's mobile features decide whether it opens in an app or browser. A service homepage may offer no mobile editor or local session access.
+
+| Source | Exact destination when available | Without a task URL |
+|---|---|---|
+| Claude Desktop Chat, Cowork | `notify_user` accepts the conversation or task HTTPS `url`, including a supplied `claude.ai/chat/…` link. MCP does not guarantee a current-chat URL. | Claude window and [Claude home](https://claude.ai/) |
+| Claude Code | Supplied link or [Remote Control](https://code.claude.com/docs/en/remote-control) and [cloud session](https://code.claude.com/docs/en/env-vars) identifiers. Local session UUIDs stay local. | Editor or terminal and [Claude Code](https://claude.ai/code) |
+| Codex app and CLI | Supplied cloud task link on both devices. A [notify thread ID](https://github.com/openai/codex/blob/main/codex-rs/hooks/src/legacy_notify.rs) or [approval session ID](https://github.com/openai/codex/blob/main/codex-rs/hooks/src/events/permission_request.rs) can open [`codex://threads/<uuid>`](https://github.com/openai/codex/blob/main/codex-rs/tui/src/thread_links.rs) on a desktop with the handler and the same thread store. | [Codex Web](https://chatgpt.com/codex) on the phone |
+| Cursor and Windsurf | A supplied HTTPS agent link. No desktop workspace ID is converted into a cloud task. | Editor window, [Cursor Agents](https://cursor.com/agents) or [Windsurf site](https://windsurf.com/) |
+| VS Code and Copilot | Supplied URL or a [VS Code project/file URI](https://github.com/microsoft/vscode-docs/blob/main/docs/configure/command-line.md) on desktop. A folder identifies the project only. | Editor, [VS Code Web](https://vscode.dev/) or [GitHub Copilot](https://github.com/copilot) |
+| Gemini CLI, Grok and other local agents | A supplied task URL. [Gemini's hook](https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/reference.md) exposes a local session ID and working directory. | Terminal or project, [Gemini](https://gemini.google.com/app), [Grok](https://grok.com/) or the known service home |
+
+Hooks accept `session_url`, `thread_url`, `task_url`, `CLAUDE_CODE_SESSION_URL`, `CODEX_TASK_URL`, `CODEX_THREAD_URL` and `ALEKTOR_URL`. Other clients can supply `home_url` or `ALEKTOR_HOME_URL`. If neither source nor URL is known, the phone alert has no destination. No guessed task link is sent. Desktop-only URIs and inferred folder names stay on this computer.
+
+Windows uses a clickable toast and a local clickable card if Windows rejects the toast. Activation goes through a one-time `alektor-open` token. macOS uses [terminal-notifier](https://github.com/julienXX/terminal-notifier#-execute-command) or a native notification. Linux uses `notify-send` with actions, `wmctrl` and `xprop` on X11. Clicking checks for the source window first. An already active match dismisses the notification. PID, window title, project and application help identify the window. Accessibility restrictions, Wayland, a missing handler or notification permissions can limit clicks or visibility.
 
 **Privacy** · The server sees the topic, alert text and task link, which can include a command or Codex's last message. Anyone who knows a public ntfy topic may read or send alerts. Use a private server for sensitive work. QR codes are generated locally.
 

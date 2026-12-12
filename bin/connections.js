@@ -9,6 +9,13 @@ const report = path.join(home, 'agents.json');
 const installerReport = path.join(home, 'installer-report.json');
 const clientId = file => digest(file).slice(0, 24);
 
+// Some hosts identify every extension as the same generic MCP client.
+function registeredName(id) {
+  if (!/^[a-f0-9]{24}$/.test(id)) return;
+  try { return JSON.parse(fs.readFileSync(report, 'utf8')).find(row => row.id === id)?.name; }
+  catch { return; }
+}
+
 function observe(id) {
   if (!id || !/^[a-z0-9-]+$/.test(id)) return;
   try {
@@ -56,4 +63,4 @@ function summary() {
   if (file === installerReport) fs.unlinkSync(file);
   return text;
 }
-module.exports = { observe, observed, clientId, saveReport, summary, summarize };
+module.exports = { registeredName, observe, observed, clientId, saveReport, summary, summarize };

@@ -173,10 +173,12 @@ function desktopFiles(platform, enabled) {
   return files.filter(fs.existsSync);
 }
 
-function updateDesktop(platform, enabled, { host = controller, silent = false, repair = false } = {}) {
+function updateDesktop(platform, enabled, { host = controller, silent = false, repair = false, upgrade = false } = {}) {
   const plans = () => desktopFiles(platform, enabled).map(file => mcpPlan({ name: desktop, file }, enabled)).filter(Boolean);
   const result = synchronize({
-    host, silent, reload: repair && enabled, plan: plans,
+    // The previous MCP process can still be running the old JavaScript
+    // even when an upgrade leaves identical command and arguments.
+    host, silent, reload: enabled && (repair || upgrade), plan: plans,
     verify: () => !plans().length && (!enabled || probe(desktopEntry.args)),
   });
   const files = desktopFiles(platform, enabled);
@@ -268,7 +270,7 @@ function setup(target, platform = process.platform, options = {}) {
       && (hasDesktop || (!automatic && ['win32', 'darwin'].includes(platform)))) {
     const row = { name: desktop, id: 'desktop', state: chat ? 'ready' : 'off' };
     step(desktop + ' MCP', row, () => {
-      const { files, result } = updateDesktop(platform, chat, { silent, host, repair: target === 'chat' });
+      const { files, result } = updateDesktop(platform, chat, { silent, host, repair: target === 'chat', upgrade: automatic && !silent });
       row.file = files[0];
       if (result === 'pending') row.state = 'pending';
       if (result === 'retried') row.retried = true;

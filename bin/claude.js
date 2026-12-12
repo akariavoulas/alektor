@@ -15,27 +15,31 @@ function windows(action, env = {}) {
 }
 const controller = process.platform === 'win32' ? {
   running: () => windows('status') === 'running',
-  close(retry) {
+  close(attempt, previous) {
     const target = windows('close', {
-      ALEKTOR_DIALOG: (retry ? 'Το Claude άλλαξε τη ρύθμιση. Θα γίνει μία ακόμη προσπάθεια.\n\n' : '') +
-        'Το Claude Desktop είναι ανοιχτό. Αποθήκευσε την εργασία σου. Με το OK το Alektor θα το κλείσει για τη ρύθμιση και θα το ανοίξει ξανά.',
-      ALEKTOR_QUIT: 'Το Claude παραμένει ανοιχτό. Επίλεξε Έξοδο (Quit) από το εικονίδιό του δίπλα στο ρολόι και πάτησε OK.',
+      ALEKTOR_APPROVED_IMAGE: previous?.image || '',
+      ALEKTOR_DIALOG: 'Με το OK το Alektor θα κλείσει και θα ανοίξει ξανά αυτόματα το Claude Desktop. ' +
+        'Αν χρειαστεί, θα τερματίσει την εφαρμογή. Μια εργασία σε εξέλιξη μπορεί να διακοπεί. Αποθήκευσε πρώτα την εργασία σου.\n\n' +
+        'OK will automatically close and reopen Claude Desktop. Alektor will force quit the app if needed. ' +
+        'A running Claude task may be interrupted. Save your work first.',
     });
     if (target === 'cancel') throw new Error('Ακυρώθηκε η αλλαγή στο Claude Desktop.');
-    return target;
+    return target && JSON.parse(target);
   },
-  reopen: target => windows('open', { ALEKTOR_REOPEN: target }),
+  reopen: ({ target }) => windows('open', { ALEKTOR_REOPEN: target }),
   message: text => windows('message', { ALEKTOR_DIALOG: text }),
 } : null;
 
 // Re-discover and read the files after shutdown AND after startup. A new
 // Claude build may have moved the profile or saved changes during shutdown.
 function synchronize({ host = controller, plan, verify, silent = false, reload = false }) {
+  let previous;
   for (let attempt = 0; attempt < 2; attempt++) {
     let changes = plan();
     if ((changes.length || reload) && host?.running()) {
       if (silent) return 'pending';
-      const target = host.close(attempt);
+      const target = host.close(attempt, previous);
+      previous = target;
       try {
         if (host.running()) throw new Error('Το Claude Desktop παραμένει ανοιχτό.');
         changes = plan();

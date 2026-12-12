@@ -73,43 +73,101 @@ function formatDuration(sec, cfg) {
   return `${t(cfg).took} ${parts.join(' ') || '0s'}`;
 }
 
-// No command:, file:, shell:, or arbitrary handlers from agent-controlled data.
-// Prefer a real web link over a desktop-only URI on phones.
+// Desktop-only links never go to ntfy. Only accept documented read/open
+// routes, not arbitrary OS protocols or editor command/install endpoints.
+const uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
+const threadId = new RegExp('^' + uuid + '$');
+const codexLink = new RegExp('^codex://threads/' + uuid + '$');
 function safeLink(value) {
   if (typeof value !== 'string' || value.length > 2048 || /[\x00-\x1f\x7f\\]/.test(value)) return;
   try {
     const url = new URL(value);
     if (!url.hostname || url.username || url.password) return;
-    if (['https:', 'vscode:', 'vscode-insiders:', 'iterm2:'].includes(url.protocol)) return url.href;
+    if (url.protocol === 'https:' || codexLink.test(value)) return url.href;
+    if (/^vscode(-insiders)?:$/.test(url.protocol) && url.host === 'file' && /^\/[^/]/.test(url.pathname)) return url.href;
+    if (url.protocol === 'iterm2:' && url.host === 'session') return url.href;
   } catch {}
 }
 
-function target(input = {}, agent = '', env = process.env) {
-  // MCP clients identify themselves in initialize, before the first tool call.
-  const host = ['cursor', 'windsurf', 'claude', 'codex', 'vscode', 'copilot'].find(name => agent.includes(name));
+function webLink(value) {
+  const url = safeLink(value);
+  return url?.startsWith('https:') ? url : undefined;
+}
+const destinations = {
+  chat: ['Claude', 'https://claude.ai/'],
+  claude: ['Claude', 'https://claude.ai/code'],
+  codex: ['Codex', 'https://chatgpt.com/codex'],
+  gemini: ['Terminal', 'https://gemini.google.com/app'],
+  cursor: ['Cursor', 'https://cursor.com/agents'],
+  windsurf: ['Windsurf', 'https://windsurf.com/'],
+  copilot: ['Code', 'https://github.com/copilot'],
+  vscode: ['Code', 'https://vscode.dev/'],
+  grok: ['Terminal', 'https://grok.com/'],
+  qwen: ['Terminal', 'https://chat.qwen.ai/'],
+  kiro: ['Kiro', 'https://kiro.dev/'],
+  zed: ['Zed', 'https://zed.dev/'],
+  antigravity: ['Antigravity', 'https://antigravity.google/'],
+  lmstudio: ['LM Studio', 'https://lmstudio.ai/'],
+  amazonq: ['Terminal', 'https://aws.amazon.com/q/'],
+};
+
+function source(agent, mcp) {
+  const name = String(agent).toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (name.includes('claude') || name.includes('cowork')) {
+    return name.includes('claudecode') || (!mcp && name === 'claude') ? 'claude' : 'chat';
+  }
+  if (/cline|roocode|kilocode|vscodium/.test(name)) return 'vscode';
+  return Object.keys(destinations).find(key => key !== 'chat' && name.includes(key));
+}
+
+function projectLink(dir, insiders) {
+  if (!dir || !/^(?:[A-Za-z]:\/|\/)[^/]/.test(dir) || /[\x00-\x1f]/.test(dir)) return;
+  try {
+    const encoded = dir.replace(/^\//, '').split('/').map(part => encodeURIComponent(part)).join('/').replace(/^([a-z])%3A/i, '$1:');
+    return safeLink((insiders ? 'vscode-insiders' : 'vscode') + '://file/' + encoded + '/');
+  } catch { return; }
+}
+
+function target(input = {}, agent = '', env = process.env, mcp = false) {
+  const host = source(agent, mcp) || source(input.client || input.agent || '', mcp);
   const links = [
     input.session_url, input.sessionUrl, input['session-url'], input.task_url, input.taskUrl, input['task-url'],
-    input.thread_url, input.threadUrl, input['thread-url'], input.session?.url, input.thread?.url, input.task?.url,
+    input.thread_url, input.threadUrl, input['thread-url'], input.chat_url, input.chatUrl, input.conversation_url,
+    input.session?.url, input.thread?.url, input.task?.url, input.chat?.url, input.conversation?.url,
     input.url, env.ALEKTOR_URL,
   ];
-  if (!agent || host === 'claude') {
+  if ((!agent && !host) || host === 'claude') {
     links.push(env.CLAUDE_CODE_SESSION_URL, env.CLAUDE_SESSION_URL, env.CLAUDE_CODE_REMOTE_SESSION_URL);
     const id = env.CLAUDE_CODE_BRIDGE_SESSION_ID || env.CLAUDE_CODE_REMOTE_SESSION_ID || input.session_id;
     if (/^(session|cse)_[A-Za-z0-9_-]+$/.test(id)) links.push('https://claude.ai/code/' + id.replace(/^cse_/, 'session_'));
   }
-  if (!agent || host === 'codex') links.push(env.CODEX_TASK_URL, env.CODEX_THREAD_URL, env.CODEX_SESSION_URL);
-  const local = [input.vscode_uri, input.vscode_url, input.terminal_uri, input.terminal_url, input.terminal_session_url,
-    env.VSCODE_URI, env.VSCODE_URL, env.TERMINAL_SESSION_URL, env.TERMINAL_URI].map(safeLink).find(Boolean);
+  if ((!agent && !host) || host === 'codex') links.push(env.CODEX_TASK_URL, env.CODEX_THREAD_URL, env.CODEX_SESSION_URL);
   const valid = links.map(safeLink).filter(Boolean);
-  const url = valid.find(s => s.startsWith('https:')) || valid[0] || local;
-  const pid = Number(input.window_pid || input.terminal_pid || env.VSCODE_PID || env.ALEKTOR_WINDOW_PID || process.ppid);
-  const title = input.window_title || input.terminal_title || env.ALEKTOR_WINDOW_TITLE;
-  const apps = { cursor: 'Cursor', windsurf: 'Windsurf', claude: 'Claude', codex: 'Codex', vscode: 'Code', copilot: 'Code' };
-  const app = env.VSCODE_PID || env.TERM_PROGRAM === 'vscode' || local?.startsWith('vscode') ? 'Code'
-    : env.WT_SESSION ? 'WindowsTerminal' : env.TERM_PROGRAM === 'iTerm.app' ? 'iTerm2'
-    : env.TERM_PROGRAM ? 'Terminal' : apps[host] || 'Terminal';
-  return { url, desktopUrl: local || url, app, pid: Number.isSafeInteger(pid) && pid > 0 ? pid : undefined,
-    windowTitle: typeof title === 'string' ? title.slice(0, 200) : undefined };
+  const url = valid.find(s => s.startsWith('https:'));
+  let local = [input.desktop_url, input.vscode_uri, input.vscode_url, input.terminal_uri, input.terminal_url,
+    input.terminal_session_url, env.VSCODE_URI, env.VSCODE_URL, env.TERMINAL_SESSION_URL, env.TERMINAL_URI]
+    .map(safeLink).find(Boolean) || valid.find(s => !s.startsWith('https:'));
+  // Codex PermissionRequest calls this session_id. Legacy notify calls it thread-id.
+  const id = input['thread-id'] || input.thread_id || input.threadId || input.thread?.id
+    || (agent === 'codex-hook' && input.session_id) || env.CODEX_THREAD_ID;
+  if (!local && !url && host === 'codex' && typeof id === 'string' && threadId.test(id)) local = 'codex://threads/' + id;
+  const pid = Number(input.window_pid || input.terminal_pid || input.vscode_pid || env.VSCODE_PID || env.ALEKTOR_WINDOW_PID || process.ppid);
+  const cwd = input.cwd || input.project_dir || input.workspace_folder || input.workspace?.path || env.CLAUDE_PROJECT_DIR;
+  const project = typeof cwd === 'string' ? cwd.replace(/\\/g, '/').replace(/\/+$/, '') : '';
+  const title = input.window_title || input.terminal_title || env.ALEKTOR_WINDOW_TITLE || project.split('/').pop();
+  const client = String(input.client || agent).toLowerCase();
+  const editor = local?.startsWith('vscode') || env.VSCODE_PID || env.TERM_PROGRAM === 'vscode' || /vs[ -]?code/.test(client);
+  const [nativeApp, homeUrl] = destinations[host] || ['Terminal'];
+  const app = /cursor/.test(client) ? 'Cursor' : /windsurf/.test(client) ? 'Windsurf'
+    : editor ? (/insiders/.test(client) || local?.startsWith('vscode-insiders:') ? 'Code - Insiders' : 'Code')
+      : env.WT_SESSION ? 'WindowsTerminal' : env.TERM_PROGRAM === 'iTerm.app' ? 'iTerm2'
+        : env.TERM_PROGRAM || /copilot[ -]?cli/.test(client) ? 'Terminal' : nativeApp;
+  const folder = !local && !url && ['Code', 'Code - Insiders'].includes(app) ? projectLink(project, app !== 'Code') : undefined;
+  const result = { url, desktopUrl: local || url || folder, app, pid: Number.isSafeInteger(pid) && pid > 0 ? pid : undefined,
+    windowTitle: typeof title === 'string' && title ? title.slice(0, 200) : undefined };
+  if (!url) result.homeUrl = homeUrl || webLink(env.ALEKTOR_HOME_URL) || webLink(input.home_url);
+  if (folder) result.projectLink = true;
+  return result;
 }
 
 function alertBody(cfg, p) {
@@ -122,7 +180,7 @@ function alertBody(cfg, p) {
   const priority = event === 'approval' ? 5 : 4;
   const tags = event === 'approval' ? ['warning', 'raising_hand'] : event === 'done' ? ['white_check_mark'] : ['bell'];
   const body = { topic: cfg.topic, title, message, priority, tags };
-  const click = safeLink(p.target?.url);
+  const click = webLink(p.target?.url) || webLink(p.target?.homeUrl);
   if (click) {
     body.click = click;
     body.actions = [{ action: 'view', label: 'Open', url: click }];
@@ -137,7 +195,7 @@ function proxyPost(server, body) {
   return new Promise((resolve, reject) => {
     const args = ['-q', '-sS', '--max-time', String(timeoutMs / 1000), '--output', os.devNull,
       '--write-out', '%{http_code}', '-H', 'Content-Type: application/json'];
-    if (body.click) args.push('-H', 'Click: ' + body.click);
+    if (body.click) args.push('-H', 'X-Click: ' + body.click, '-H', 'Click: ' + body.click);
     const child = spawn('curl', [...args, '--data-binary', '@-', '--', server], { timeout: timeoutMs + 250 });
     let status = '', error = '';
     child.stdout.on('data', c => status += c);
@@ -156,7 +214,7 @@ function proxyPost(server, body) {
 async function post(server, body, cloud) {
   if (cloud && (process.env.HTTPS_PROXY || process.env.https_proxy)) return proxyPost(server, body);
   const headers = { 'Content-Type': 'application/json' };
-  if (body.click) headers.Click = body.click;
+  if (body.click) headers['X-Click'] = headers.Click = body.click;
   const res = await fetch(server, {
     method: 'POST', headers, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
   });

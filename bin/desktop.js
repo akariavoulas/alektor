@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
-const { home, safeLink, disabled } = require('./alerts.cjs');
+const { home, safeLink, disabled, reportFailure } = require('./alerts.cjs');
 const script = path.join(home, 'alektor.js');
 
 /** Build a small WAV file with N short "tik" beeps. */
@@ -75,7 +75,7 @@ async function playSound(cfg) {
   } finally { await fs.promises.unlink(file).catch(() => {}); }
 }
 
-const powershell = (name, ...args) => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+const powershell = (name, ...args) => ['-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
   '-File', path.join(__dirname, name + '.ps1'), ...args];
 const pending = path.join(home, 'open');
 
@@ -86,7 +86,9 @@ function desktopPopup(title, message, target, channel) {
   });
   child.on('error', () => {});
   child.stdin.on('error', () => {});
-  child.stdin.end(JSON.stringify({ title, message, target, channel }));
+  const clean = text => String(text).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ' ');
+  const label = target?.app && !String(title).includes(target.app) ? target.app + ' · ' : '';
+  child.stdin.end(JSON.stringify({ title: clean(label + title).slice(0, 180), message: clean(message), target, channel }));
   child.unref();
 }
 
@@ -108,8 +110,11 @@ async function activate(uri) {
   if (!/^alektor-open:[a-f0-9]{32}$/.test(uri)) return;
   const file = path.join(pending, uri.split(':')[1]);
   if (!fs.existsSync(file)) return;
-  const target = JSON.parse(fs.readFileSync(file, 'utf8'));
-  fs.unlinkSync(file);
+  let target;
+  try {
+    target = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.unlinkSync(file);
+  } catch { return; }
   await focus(target);
 }
 
@@ -119,37 +124,57 @@ function macApp(app) {
 
 async function focus(target) {
   const url = safeLink(target.desktopUrl);
+  const homeUrl = safeLink(target.homeUrl)?.startsWith('https:') ? safeLink(target.homeUrl) : undefined;
   const { pid, windowTitle, app } = target;
   if (process.platform === 'win32') {
     await run('powershell.exe', powershell('toast', 'Focus'), {
-      env: { ...process.env, ALEKTOR_ACTIVATE: JSON.stringify({ ...target, desktopUrl: url }) },
+      env: { ...process.env, ALEKTOR_ACTIVATE: JSON.stringify({ ...target, desktopUrl: url, homeUrl }) },
     });
   } else if (process.platform === 'darwin') {
     // All dynamic strings are argv, never AppleScript source.
     const source = `on run argv
       tell application "System Events"
-        set candidates to application processes whose unix id is (item 1 of argv as integer)
+        set candidates to application processes whose unix id is (item 1 of argv as integer) and background only is false
         if (count candidates) > 0 then
           set agentProcess to item 1 of candidates
         else
           set agentProcess to first application process whose name is (item 2 of argv)
         end if
-        set frontmost of agentProcess to true
-        if (item 3 of argv) is not "" then
-          set wantedTitle to item 3 of argv
-          tell agentProcess to perform action "AXRaise" of first window whose name contains wantedTitle
+        set wantedTitle to item 3 of argv
+        if frontmost of agentProcess then
+          if wantedTitle is "" then return "active"
+          if name of front window of agentProcess contains wantedTitle then return "active"
         end if
+        set frontmost of agentProcess to true
+        if wantedTitle is not "" then
+          tell agentProcess to perform action "AXRaise" of first window whose name contains wantedTitle
+          return "project"
+        end if
+        return "raised"
       end tell
     end run`;
     const focused = await run('osascript', ['-e', source, '--', String(pid || 0), macApp(app), windowTitle || '']);
-    if (url) await run('open', [url]);
-    else if (focused === null) await run('open', ['-a', macApp(app)]);
+    if (focused === 'active' || (target.projectLink && focused === 'project')) return;
+    if (url && await run('open', [url]) !== null) return;
+    if (focused === null && await run('open', ['-a', macApp(app)]) === null && homeUrl) await run('open', [homeUrl]);
   } else {
-    const list = await run('wmctrl', ['-lp']);
-    const row = list?.split('\n').find(line => Number(line.split(/\s+/)[2]) === pid);
-    if (row) await run('wmctrl', ['-ia', row.split(/\s+/)[0]]);
-    else if (!windowTitle || await run('wmctrl', ['-a', windowTitle]) === null) await run('wmctrl', ['-xa', app]);
-    if (url) await run('xdg-open', [url]);
+    const list = await run('wmctrl', ['-lpx']);
+    const rows = list?.split('\n').map(line => line.trim().split(/\s+/)) || [];
+    const includes = (value, part) => !!part && value.toLowerCase().includes(part.toLowerCase());
+    const matchesTitle = row => includes(row.slice(5).join(' '), windowTitle);
+    const matchesApp = row => includes(row[3] || '', app);
+    const row = rows.find(r => Number(r[2]) === pid && matchesTitle(r))
+      || rows.find(r => Number(r[2]) === pid)
+      || rows.find(r => matchesApp(r) && matchesTitle(r)) || rows.find(matchesTitle) || rows.find(matchesApp);
+    let raised = false;
+    if (row && /^0x[0-9a-f]+$/i.test(row[0])) {
+      const active = await run('xprop', ['-root', '_NET_ACTIVE_WINDOW']);
+      if (Number(active?.match(/0x[0-9a-f]+/i)?.[0]) === Number(row[0])) return;
+      raised = await run('wmctrl', ['-ia', row[0]]) !== null;
+      if (raised && target.projectLink && matchesTitle(row)) return;
+    }
+    if (url && await run('xdg-open', [url]) !== null) return;
+    if (!raised && homeUrl) await run('xdg-open', [homeUrl]);
   }
 }
 
@@ -157,17 +182,19 @@ async function showPopup({ title, message, target, channel }) {
   if (disabled(channel)) return;
   if (process.platform === 'win32') {
     const uri = saveActivation(target);
-    await run('powershell.exe', powershell('toast', 'Show'), {
-      env: { ...process.env, ALEKTOR_TOAST: JSON.stringify({ title, message, uri }) },
+    const shown = await run('powershell.exe', powershell('toast', 'Show'), {
+      env: { ...process.env, ALEKTOR_TOAST: JSON.stringify({ title, message, uri, target }),
+        ALEKTOR_TARGET_FILE: path.join(pending, uri.split(':')[1]),
+        ALEKTOR_NODE: process.execPath, ALEKTOR_CLI: path.join(__dirname, 'alektor.js') },
+      timeout: 30000,
     });
+    if (shown === null) reportFailure('Windows could not show the toast or clickable fallback.');
   } else if (process.platform === 'darwin') {
     const args = ['-title', title, '-message', message, '-group', crypto.randomUUID()];
-    const url = safeLink(target.desktopUrl);
-    const bundle = { Claude: 'com.anthropic.claudefordesktop', Code: 'com.microsoft.VSCode',
-      Cursor: 'com.todesktop.230313mzl4w4u92', Windsurf: 'com.exafunction.windsurf',
-      Terminal: 'com.apple.Terminal', iTerm2: 'com.googlecode.iterm2', Codex: 'com.openai.codex' }[target.app];
-    if (bundle) args.push('-activate', bundle);
-    if (url) args.push('-open', url);
+    // Route clicks through the same foreground check as the native fallback.
+    // The command contains only local executable paths and a random token.
+    const quote = value => "'" + value.replace(/'/g, "'\\''") + "'";
+    args.push('-execute', [process.execPath, path.join(__dirname, 'alektor.js'), '_open', saveActivation(target)].map(quote).join(' '));
     if (await run('terminal-notifier', args) !== null) return;
     const clicked = await run('osascript', ['-l', 'JavaScript', path.join(__dirname, 'notification.jxa'), title, message], { timeout: 65000 });
     if (clicked === 'open') await focus(target);
@@ -175,7 +202,7 @@ async function showPopup({ title, message, target, channel }) {
   } else {
     const args = ['--app-name=Alektor', '--', title, message];
     const action = await run('notify-send', ['--wait', '--action=default=Open', '--action=open=Open', ...args], { timeout: 0 });
-    if (action === null) await run('notify-send', args);
+    if (action === null && await run('notify-send', args) === null) reportFailure('Linux notification service unavailable.');
     if (action === 'open' || action === 'default') await focus(target);
   }
 }
@@ -218,7 +245,7 @@ if (require.main === module) {
   let data = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', chunk => data += chunk);
-  process.stdin.on('end', () => showPopup(JSON.parse(data)).catch(() => {}));
+  process.stdin.on('end', () => showPopup(JSON.parse(data)).catch(() => reportFailure('Desktop notification failed.')));
 }
 
 module.exports = { playSound, buildBeepWav, desktopPopup, desktopInstall, activate, focus, saveActivation, showPopup, shortcut };

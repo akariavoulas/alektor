@@ -1,6 +1,6 @@
 {
   "name": "alektor",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Wake the human: beeps on your computer + a vibrating phone alert when your AI agent (Claude Code, Codex, Cursor, any MCP agent) finishes or needs your approval.",
   "bin": {
     "alektor": "bin/alektor.js"
@@ -13,7 +13,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "node test/test.js && node --test test/v2.test.js test/v21.test.js test/v22.test.js",
+    "test": "node test/test.js && node --test test/v2.test.js test/v21.test.js test/v22.test.js test/v23.test.js",
     "build": "node installer/build.js"
   },
   "engines": {

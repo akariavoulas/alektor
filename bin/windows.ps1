@@ -1,7 +1,12 @@
-param([ValidateSet('Install','Remove','Tray','on','off')]$Action, [string]$Node, [ValidateSet('chat','code')]$Channel)
+param([ValidateSet('Install','Remove','Tray','on','off','Open')]$Action, [string]$Node, [ValidateSet('chat','code')]$Channel, [string]$Uri)
 $ErrorActionPreference = 'Stop'
 $Root = Join-Path $env:USERPROFILE '.alektor'
 $Cli = Join-Path $Root 'alektor.js'
+if ($Action -eq 'Open') {
+    # Never steal focus with a console before the foreground-window check.
+    if ($Uri -cmatch '^alektor-open:[a-f0-9]{32}$') { & $Node $Cli _open $Uri }
+    exit 0
+}
 $Off = Join-Path $Root 'off'
 $Protocol = 'HKCU:\Software\Classes\alektor-open'
 $App = 'HKCU:\Software\Classes\AppUserModelId\Alektor.Notify'
@@ -37,9 +42,12 @@ if ($Action -eq 'Install') {
     Set-Item $Protocol -Value 'URL:Alektor'
     New-ItemProperty $Protocol -Name 'URL Protocol' -Value '' -Force | Out-Null
     New-Item "$Protocol\shell\open\command" -Force | Out-Null
-    Set-Item "$Protocol\shell\open\command" -Value ('"' + $Node + '" "' + $Cli + '" _open "%1"')
+    $Handler = '"' + (Join-Path $PSHOME 'powershell.exe') + '" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "'
+    $Handler += (Join-Path $Root 'windows.ps1') + '" -Action Open -Node "' + $Node + '" -Uri "%1"'
+    Set-Item "$Protocol\shell\open\command" -Value $Handler
     New-Item $App -Force | Out-Null
     New-ItemProperty $App -Name 'DisplayName' -Value 'Alektor' -Force | Out-Null
+    New-ItemProperty $App -Name 'ShowInSettings' -PropertyType DWord -Value 1 -Force | Out-Null
     New-AlektorShortcut $Startup 'Tray'
     foreach ($Mode in 'on','off') {
         New-AlektorShortcut (Join-Path $Menus ('Alektor ' + $Mode.ToUpper() + '.lnk')) $Mode

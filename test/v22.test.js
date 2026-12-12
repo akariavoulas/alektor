@@ -302,3 +302,17 @@ test('installed recheck is silent, respects removal and repairs settings after a
   check();
   assert.equal(read(config), '{}');
 });
+
+test('installer reloads an already registered MCP server once, scheduled checks leave it running', t => {
+  const { write, update, automatic } = fixture(t);
+  const config = write(current);
+  update(true);
+  const before = read(config);
+  const host = runningHost();
+  const result = automatic(host, false);
+  assert.equal(result.find(row => row.name === 'Claude Desktop').state, 'ready');
+  assert.deepEqual(host.events, ['quit0', 'start']);
+  automatic(host, true);
+  assert.deepEqual(host.events, ['quit0', 'start']);
+  assert.equal(read(config), before);
+});

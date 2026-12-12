@@ -17,11 +17,11 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { home: HOME_DIR, TEXTS, t, disabled, target, alertBody, sendPush,
   pushSeries, repeatCount, claudeEvent, reportFailure, cloudHook } = require('./alerts.cjs');
-const { observe, summary } = require('./connections');
+const { registeredName, observe, summary } = require('./connections');
 const { removeInstalledFiles, installSelf, setup, switchChannel, claudeDiagnostics, mcpEntry, detectAgents, projectHooks, uninstall } = require('./integrations');
 const { playSound, desktopPopup, desktopInstall, activate } = require('./desktop');
 const crypto = require('node:crypto');
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 
 // ---------------------------------------------------------------- config
@@ -189,7 +189,7 @@ async function doctor(noTest) {
   for (const [name, checks] of agents) {
     console.log(name + ' — ' + checks.join(', '));
     const channel = checks.some(item => item.startsWith('hooks ')) ? 'code' : 'chat';
-    if (!noTest && enabled(channel)) showResult(await notify({ channel, event: 'info', title: 'Alektor · ' + name, message: 'Test / Δοκιμή' }));
+    if (!noTest && enabled(channel)) showResult(await notify({ channel, event: 'info', title: 'Alektor · ' + name, message: 'Test / Δοκιμή', target: target({}, name) }));
   }
 }
 
@@ -211,7 +211,8 @@ const MCP_TOOL = {
       },
       message: { type: 'string', description: 'Short message for the user (one sentence).' },
       title: { type: 'string', description: 'Optional short title.' },
-      url: { type: 'string', description: 'Exact chat or session URL when known. Omit otherwise.' },
+      url: { type: 'string', description: 'Exact HTTPS link to this chat, task or session when known. Omit otherwise.' },
+      home_url: { type: 'string', description: 'Optional official HTTPS home of the source app if no session link is available.' },
     },
     required: ['event', 'message'],
   },
@@ -220,6 +221,7 @@ const MCP_TOOL = {
 
 function runMcp(agent) {
   let buffer = '', client = '', initialized = false;
+  const registered = registeredName(agent);
   const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
@@ -273,7 +275,7 @@ function runMcp(agent) {
           return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } });
         }
         const a = (params && params.arguments) || {};
-        const r = await notify({ channel: 'chat', event: a.event, message: a.message, title: a.title, target: target(a, client) });
+        const r = await notify({ channel: 'chat', event: a.event, message: a.message, title: a.title, target: target(a, registered || client, process.env, true) });
         const parts = [];
         if (r.sound !== null) parts.push(`sound: ${r.sound ? 'played' : 'fallback bell'}`);
         if (r.push) parts.push(`phone: ${r.push.ok ? 'sent' : 'failed (' + r.push.error + ')'}`);
@@ -317,7 +319,7 @@ Usage:
   alektor on|off [chat|code]         Switch MCP, hooks or both (no argument)
   alektor desktop-install            Install tray / desktop shortcuts
   alektor test                       Send a test alert (beeps + phone)
-  alektor notify [message] [--event done|approval|info] [--title T] [--url URL]
+  alektor notify [message] [--event done|approval|info] [--title T] [--url URL] [--agent NAME]
   alektor phone                      Show how to get alerts on your phone
   alektor config [key value]         Show or change settings
   alektor mcp                        Run as an MCP server (tool: notify_user)
@@ -457,7 +459,7 @@ async function main() {
       ensureConfig();
       const r = await notify({
         event: flags.event || 'done',
-        target: target({ url: flags.url }),
+        target: target({ url: flags.url }, flags.agent),
         title: typeof flags.title === 'string' ? flags.title : undefined,
         message: rest.join(' ') || undefined,
         mode: typeof flags.mode === 'string' ? flags.mode : undefined,
