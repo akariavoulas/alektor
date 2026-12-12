@@ -1,0 +1,213 @@
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawn, spawnSync } = require('node:child_process');
+const { home, safeLink } = require('./alerts.cjs');
+const script = path.join(home, 'alektor.js');
+
+/** Build a small WAV file with N short "tik" beeps. */
+function buildBeepWav(beeps, freq, volume) {
+  const rate = 22050;
+  const tone = 0.09; // seconds per tik
+  const gap = 0.16; // silence between tiks
+  const n = Math.max(1, Math.min(20, Math.round(beeps)));
+  const total = Math.round(rate * (n * (tone + gap)));
+  const data = Buffer.alloc(total * 2);
+  const vol = Math.max(0.05, Math.min(1, volume)) * 32767;
+  const toneLen = Math.round(rate * tone);
+  const step = Math.round(rate * (tone + gap));
+  for (let b = 0; b < n; b++) {
+    const start = b * step;
+    for (let i = 0; i < toneLen; i++) {
+      const env = Math.min(1, i / 60, (toneLen - i) / 200); // soft attack/decay, no clicks
+      const s = Math.sin((2 * Math.PI * freq * i) / rate) * vol * env;
+      data.writeInt16LE(Math.round(s), (start + i) * 2);
+    }
+  }
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(1, 22); // mono
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]);
+}
+
+function run(command, args, opts = {}) {
+  return new Promise(resolve => {
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 20000, ...opts });
+    let output = '';
+    child.stdout.on('data', chunk => output += chunk);
+    child.on('error', () => resolve(null));
+    child.on('close', code => resolve(code === 0 ? output.trim() : null));
+  });
+}
+
+async function playSound(cfg) {
+  const file = path.join(os.tmpdir(), 'alektor-' + crypto.randomUUID() + '.wav');
+  const wav = buildBeepWav(cfg.beeps, cfg.beepFrequency, cfg.beepVolume);
+  await fs.promises.writeFile(file, wav, { mode: 0o600, flag: 'wx' });
+  try {
+    const players = process.platform === 'win32'
+      ? [['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+        "(New-Object System.Media.SoundPlayer '" + file.replace(/'/g, "''") + "').PlaySync()"]]
+      : process.platform === 'darwin' ? [['afplay', file]]
+        : [['paplay', file], ['pw-play', file], ['aplay', '-q', file], ['ffplay', '-nodisp', '-autoexit', '-loglevel', 'quiet', file]];
+    for (const [command, ...args] of players) if (await run(command, args) !== null) return true;
+    try {
+      // Detached hooks have no stderr. Use the controlling terminal if available.
+      const fd = process.stderr.isTTY ? process.stderr.fd : fs.openSync(process.platform === 'win32' ? 'CONOUT$' : '/dev/tty', 'w');
+      fs.writeSync(fd, '\x07'.repeat(Math.max(1, cfg.beeps)));
+      if (fd !== process.stderr.fd) fs.closeSync(fd);
+    } catch {}
+    return false;
+  } finally { await fs.promises.unlink(file).catch(() => {}); }
+}
+
+const powershell = (name, ...args) => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+  '-File', path.join(__dirname, name + '.ps1'), ...args];
+const pending = path.join(home, 'open');
+
+function desktopPopup(title, message, target) {
+  // A slow notification daemon must not keep CLI or MCP responses waiting.
+  const child = spawn(process.execPath, [path.join(__dirname, 'desktop.js')], {
+    stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true,
+  });
+  child.on('error', () => {});
+  child.stdin.on('error', () => {});
+  child.stdin.end(JSON.stringify({ title, message, target }));
+  child.unref();
+}
+
+function saveActivation(target) {
+  fs.mkdirSync(pending, { recursive: true, mode: 0o700 });
+  for (const f of fs.readdirSync(pending)) {
+    if (!/^[a-f0-9]{32}$/.test(f)) continue;
+    const file = path.join(pending, f);
+    try { if (Date.now() - fs.statSync(file).mtimeMs > 86400000) fs.unlinkSync(file); } catch {}
+  }
+  const id = crypto.randomBytes(16).toString('hex');
+  fs.writeFileSync(path.join(pending, id), JSON.stringify(target), { mode: 0o600 });
+  return 'alektor-open:' + id;
+}
+
+async function activate(uri) {
+  // A protocol handler accepts only an opaque one-time id. Never use a URL
+  // or command line supplied by the invoking browser as the destination.
+  if (!/^alektor-open:[a-f0-9]{32}$/.test(uri)) return;
+  const file = path.join(pending, uri.split(':')[1]);
+  if (!fs.existsSync(file)) return;
+  const target = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.unlinkSync(file);
+  await focus(target);
+}
+
+function macApp(app) {
+  return ({ Code: 'Visual Studio Code', iTerm2: 'iTerm', WindowsTerminal: 'Terminal' })[app] || app;
+}
+
+async function focus(target) {
+  const url = safeLink(target.desktopUrl);
+  const { pid, windowTitle, app } = target;
+  if (process.platform === 'win32') {
+    await run('powershell.exe', powershell('toast', 'Focus'), {
+      env: { ...process.env, ALEKTOR_ACTIVATE: JSON.stringify({ ...target, desktopUrl: url }) },
+    });
+  } else if (process.platform === 'darwin') {
+    // All dynamic strings are argv, never AppleScript source.
+    const source = `on run argv
+      tell application "System Events"
+        set matches to application processes whose unix id is (item 1 of argv as integer)
+        if (count matches) > 0 then
+          set frontmost of item 1 of matches to true
+        else
+          set frontmost of first application process whose name is (item 2 of argv) to true
+        end if
+      end tell
+    end run`;
+    const focused = await run('osascript', ['-e', source, '--', String(pid || 0), macApp(app)]);
+    if (url) await run('open', [url]);
+    else if (focused === null) await run('open', ['-a', macApp(app)]);
+  } else {
+    const list = await run('wmctrl', ['-lp']);
+    const row = list?.split('\n').find(line => Number(line.split(/\s+/)[2]) === pid);
+    if (row) await run('wmctrl', ['-ia', row.split(/\s+/)[0]]);
+    else if (!windowTitle || await run('wmctrl', ['-a', windowTitle]) === null) await run('wmctrl', ['-xa', app]);
+    if (url) await run('xdg-open', [url]);
+  }
+}
+
+async function showPopup({ title, message, target }) {
+  if (process.platform === 'win32') {
+    const uri = saveActivation(target);
+    await run('powershell.exe', powershell('toast', 'Show'), {
+      env: { ...process.env, ALEKTOR_TOAST: JSON.stringify({ title, message, uri }) },
+    });
+  } else if (process.platform === 'darwin') {
+    const args = ['-title', title, '-message', message, '-group', crypto.randomUUID()];
+    const url = safeLink(target.desktopUrl);
+    const bundle = { Claude: 'com.anthropic.claudefordesktop', Code: 'com.microsoft.VSCode',
+      Terminal: 'com.apple.Terminal', iTerm2: 'com.googlecode.iterm2', Codex: 'com.openai.codex' }[target.app];
+    if (bundle) args.push('-activate', bundle);
+    if (url) args.push('-open', url);
+    if (await run('terminal-notifier', args) !== null) return;
+    const clicked = await run('osascript', ['-l', 'JavaScript', path.join(__dirname, 'notification.jxa'), title, message], { timeout: 65000 });
+    if (clicked === 'open') await focus(target);
+    if (clicked === null) await run('osascript', ['-e', 'on run a\ndisplay notification (item 2 of a) with title (item 1 of a)\nend run', '--', title, message]);
+  } else {
+    const args = ['--app-name=Alektor', '--', title, message];
+    const action = await run('notify-send', ['--wait', '--action=default=Open', '--action=open=Open', ...args], { timeout: 0 });
+    if (action === null) await run('notify-send', args);
+    if (action === 'open' || action === 'default') await focus(target);
+  }
+}
+
+function shortcut(command, mac) {
+  if (mac) {
+    const quote = value => "'" + value.replace(/'/g, "'\\''") + "'";
+    return '#!/bin/sh\nexec ' + quote(process.execPath) + ' ' + quote(script) + ' ' + command + '\n';
+  }
+  const quote = value => '"' + value.replace(/(["`$\\])/g, '\\\\$1').replace(/%/g, '%%') + '"';
+  return '[Desktop Entry]\nType=Application\nName=Alektor ' + command.toUpperCase() +
+    '\nIcon=preferences-desktop-notification\nTerminal=false\nExec=' + quote(process.execPath) + ' ' + quote(script) + ' ' + command + '\n';
+}
+function desktopInstall(install) {
+  const marker = path.join(home, 'desktop-installed');
+  if (!install && !fs.existsSync(marker)) return;
+  if (install) fs.writeFileSync(marker, '');
+  if (process.platform === 'win32') {
+    const r = spawnSync('powershell.exe', powershell('windows', install ? 'Install' : 'Remove', process.execPath),
+      { stdio: 'inherit', windowsHide: true });
+    if (r.status !== 0) throw new Error('Windows integration failed');
+  } else {
+    const mac = process.platform === 'darwin';
+    const dir = path.join(os.homedir(), 'Desktop');
+    if (install) fs.mkdirSync(dir, { recursive: true });
+    for (const cmd of ['on', 'off', 'test']) {
+      const file = path.join(dir, 'Alektor ' + cmd.toUpperCase() + (mac ? '.command' : '.desktop'));
+      if (install) fs.writeFileSync(file, shortcut(cmd, mac), { mode: 0o755 });
+      else if (fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(script)) fs.unlinkSync(file);
+    }
+  }
+  if (!install) fs.unlinkSync(marker);
+}
+
+if (require.main === module) {
+  let data = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', chunk => data += chunk);
+  process.stdin.on('end', () => showPopup(JSON.parse(data)).catch(() => {}));
+}
+
+module.exports = { playSound, buildBeepWav, desktopPopup, desktopInstall, activate, focus, saveActivation, showPopup, shortcut };

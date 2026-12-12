@@ -1,143 +1,111 @@
 # 🐓 Alektor
 
-**Wake the human.** Alektor beeps on your computer *and* buzzes your phone when your AI agent finishes a task or stops to wait for your approval, so you can walk away, take a nap, or do something else without the agent sitting idle for hours.
+[![Download Windows](https://img.shields.io/badge/Download-Windows-1769aa)](https://github.com/akariavoulas/alektor/actions?query=workflow%3A%22Alektor+installers%22)
+[![Download macOS](https://img.shields.io/badge/Download-macOS-30363d)](https://github.com/akariavoulas/alektor/actions?query=workflow%3A%22Alektor+installers%22)
+[![Download Linux](https://img.shields.io/badge/Download-Linux-20744a)](https://github.com/akariavoulas/alektor/actions?query=workflow%3A%22Alektor+installers%22)
 
-*Alektor* (Ἀλέκτωρ) is the ancient Greek word for the rooster: the one that wakes everybody up.
+**Wake the human.** Hear five soft beeps and get a desktop notification when your AI agent needs you. Your phone gets two urgent [ntfy](https://ntfy.sh) alerts one second apart for approval, or one high-priority alert when a task finishes. Alektor never checks whether the window has focus.
 
-- 🔔 **Computer:** a soft "tik-tik-tik" (5 beeps by default) plus a desktop popup. Works on **Windows, macOS and Linux**.
-- 📳 **Phone:** a push notification that **vibrates** (iPhone & Android) through the free, open-source [ntfy](https://ntfy.sh) app. Approval requests are sent as *urgent* alerts.
-- 🤖 **Automatic for Claude Code, OpenAI Codex and Google Gemini CLI.** It uses their built-in hooks, so it fires **every single time** the agent asks for approval or finishes, whether it ran 1 second or 10 hours. You don't have to remember to ask.
-- 🧩 **Works with every AI company's agents:** an MCP server with a `notify_user` tool is added automatically to Cursor, Claude Desktop, Windsurf and Gemini CLI, and you can add it to any other MCP agent (Grok, Copilot, Cline, Continue, Zed, …). Agents without MCP can simply run `alektor notify`.
-- ⏱️ It tells you how long the task took.
-- 🪶 **Zero dependencies.** One file, Node.js 18+. MIT licensed, free forever.
+**Ελληνικά** · Ο Αλέκτωρ σε ειδοποιεί με ήχο και στο κινητό, ακόμη κι αν κοιτάς το παράθυρο του agent. Δύο επείγουσες ειδοποιήσεις με διαφορά ενός δευτερολέπτου για έγκριση, μία για ολοκλήρωση. Όταν υπάρχει σύνδεσμος, πάτησε την ειδοποίηση για να ανοίξεις την εργασία.
 
-> Laptops have no vibration motor, so on the computer Alektor uses sound. Vibration happens on your phone.
+## Download the v2 preview · Λήψη
 
----
+The buttons above open GitHub Actions. Sign in, open a successful **Alektor installers** run for the branch you trust and download your OS under **Artifacts**. Extract the ZIP. These preview builds are unsigned. No v2 release has been published.
 
-## Quick start (2 minutes)
+Τα κουμπιά ανοίγουν το GitHub Actions. Συνδέσου, διάλεξε επιτυχημένο build και κατέβασε το αρχείο του συστήματός σου από τα **Artifacts**. Αποσυμπίεσε το ZIP.
 
-You need [Node.js](https://nodejs.org) 18 or newer.
-
-```bash
-npm install -g github:akariavoulas/alektor
-alektor setup
-```
-
-`setup` will:
-1. create your settings in `~/.alektor/` with a **secret random topic** for your phone,
-2. add hooks to the agents it finds: **Claude Code** (`~/.claude/settings.json`), **Codex** (`~/.codex/hooks.json` + `~/.codex/config.toml`) and **Gemini CLI** (`~/.gemini/settings.json`),
-3. register the `notify_user` MCP tool in **Cursor**, **Claude Desktop**, **Windsurf** and **Gemini CLI** if they are installed,
-4. print the phone instructions.
-
-Your existing settings are kept, and a backup is saved next to each file. Then restart your agents. **Codex only:** type `/hooks` once and trust the alektor hook (Codex asks you to approve new hooks).
-
-### Phone (vibration)
-
-1. Install the free **ntfy** app ([App Store](https://apps.apple.com/app/ntfy/id1625396347) / [Google Play](https://play.google.com/store/apps/details?id=io.heckel.ntfy)).
-2. Tap **+** → *Subscribe to topic* → paste the topic shown by `alektor phone`.
-3. Run `alektor test`. Your computer beeps and your phone buzzes.
-
-**Approvals ring twice:** each approval request sends 2 phone alerts, 1 second apart, and each one rings and vibrates. Change it with `alektor config approvalRepeat 3` or `alektor config repeatGapSeconds 5`.
-
-**Volume:** the beeps play at the volume you set on your computer, and the phone alert at your phone's notification volume. Just use the normal volume buttons. Approvals are sent as *urgent* alerts, which use the strongest vibration pattern the phone allows.
-
-**Sound, vibration or both?** The phone decides this, not the computer:
-- **iPhone:** put the phone on silent (switch / Action button) for vibration only. Change sound and banners in *Settings → Notifications → ntfy*.
-- **Android:** in the ntfy app open your topic → *Notification settings* and choose sound and/or vibration for each priority (approvals are sent as *urgent*, finished tasks as *high*).
-
-Keep your topic secret: anyone who knows it can send you alerts. You can use your own ntfy server too (`alektor config ntfyServer https://your-server`).
-
----
-
-## What triggers an alert
-
-| Agent | Task finished | Needs approval / input |
+| System | Install | Controls |
 |---|---|---|
-| Claude Code | ✅ `Stop` hook (with duration) | ✅ `Notification` hook (permission prompts, waiting for input) |
-| OpenAI Codex | ✅ `notify` (with the agent's last message) | ✅ `PermissionRequest` hook |
-| Google Gemini CLI | ✅ `AfterAgent` hook | ✅ `Notification` hook (tool permission) |
-| Cursor, Claude Desktop, Windsurf, Grok, Copilot, any MCP agent | ✅ agent calls `notify_user` | ✅ agent calls `notify_user` with `event: "approval"` |
-| Any other hook system (JSON on stdin) | `alektor hook generic` | `alektor hook generic` |
-| Scripts / CI | `alektor notify "Build done"` | `alektor notify --event approval "Need you"` |
+| Windows | Run **Alektor-Setup.exe**. Node.js LTS installs via winget if needed. | Tray at login, green for on, grey for off. Toggle, Test, Settings, Exit. Start menu → Alektor ON / OFF. |
+| macOS | Open **Alektor.command**. If the ZIP lost executable permissions, run `bash ~/Downloads/Alektor.command`. | Desktop ON, OFF, Test and Uninstall shortcuts |
+| Linux | In the extracted folder run `bash ./alektor-linux.sh`. | Desktop launchers for ON, OFF and Test. Some desktops require “Allow Launching”. |
 
-### Other agents (MCP)
+Installers explain the changes, save backups, configure hooks and MCP, show the private QR code and link, then send a test. macOS and Linux use your Node.js or download a local copy for x64/arm64 and verify its SHA-256 against Node's manifest. The CLI goes in `~/.local/bin` on these systems.
 
-```bash
-alektor mcp-config
-```
+1. Install ntfy on [iPhone](https://apps.apple.com/app/ntfy/id1625396347) or [Android](https://play.google.com/store/apps/details?id=io.heckel.ntfy). Open **+** and subscribe to the topic shown during setup. The QR opens the topic page. Android also has a direct subscription QR.
+2. Allow notifications, sounds and lock-screen alerts. Continue setup to test. Restart the agents. In Codex, trust Alektor in `/hooks`.
+3. Tap a notification or **Open** to follow the task URL. Your OS decides whether to open the app or browser. Focus, Do Not Disturb, battery restrictions, network access and phone settings can delay or silence alerts.
 
-Paste the printed block into your agent's MCP settings (Cursor `~/.cursor/mcp.json`, Claude Desktop `claude_desktop_config.json`, etc.). Then add to your agent's rules/instructions:
+**Στο κινητό** · Εγκατάστησε το ntfy, πάτησε **+** και βάλε το μυστικό topic που δείχνει η εγκατάσταση. Επίτρεψε ήχο και ειδοποιήσεις στην οθόνη κλειδώματος. Συνέχισε για δοκιμή και άνοιξε ξανά τους agents. Στο Codex αποδέξου το hook με `/hooks`. Για μηνύματα στα ελληνικά, τρέξε `alektor config language el`.
 
-> When you finish a long task, or before you stop to wait for my approval, call the `notify_user` tool.
+## CLI setup
 
----
+Node.js 18+ · zero runtime npm dependencies · [MIT](LICENSE) · Andreas Kariavoulas
 
-## Settings
-
-```bash
-alektor config                 # show settings
-alektor config mode sound      # both | sound | push | off
-alektor config beeps 4         # number of "tik" beeps
-alektor config minSeconds 60   # optional: alert "done" only for tasks longer than 60s (default 0 = always)
-alektor config language el     # en | el (Greek)
-```
-
-Environment variables override settings: `ALEKTOR_MODE`, `ALEKTOR_BEEPS`, `ALEKTOR_TOPIC`, `ALEKTOR_SERVER`, `ALEKTOR_LANG`, `ALEKTOR_MIN_SECONDS`.
-
-## Commands
-
-```
-alektor setup [claude|codex|gemini|mcp|all]   Install + hook into your agents
-alektor uninstall                  Remove all alektor hooks / MCP entries
-alektor test                       Send a test alert
-alektor notify [message] [--event done|approval|info] [--title T]
-alektor phone                      Show phone setup
-alektor config [key value]         Show or change settings
-alektor mcp                        Run as MCP server (tool: notify_user)
-alektor mcp-config                 Print MCP config for other agents
-```
-
-## Uninstall
-
-```bash
-alektor uninstall          # removes only alektor's entries, your own settings stay
-npm uninstall -g alektor
-```
-
-## How it works
-
-- **Sound:** Alektor generates a short beep WAV and plays it with what your OS already has: PowerShell `SoundPlayer` on Windows, `afplay` on macOS, `paplay` / `pw-play` / `aplay` on Linux. If none of these works, it falls back to the terminal bell.
-- **Phone:** one HTTPS request to ntfy (`priority 5` = urgent for approvals, `4` for finished tasks).
-- **Privacy:** no account, no tracking. Only the alert's title and short message are sent, and only to the ntfy server you choose.
-
-## Contributing
-
-Issues and pull requests are welcome. Run the tests with `npm test`.
-
-## License
-
-[MIT](LICENSE). Free for everyone, forever.
-
----
-
-## 🇬🇷 Στα ελληνικά
-
-**Το Alektor ξυπνάει τον άνθρωπο.** Κάθε φορά που ο AI agent σου (Claude Code, Codex, Gemini, Cursor, Grok ή όποιος άλλος) ζητάει έγκριση ή τελειώνει μια εργασία, όσο κι αν κράτησε, ο υπολογιστής κάνει «τικ-τικ-τικ» και βγάζει μήνυμα, και το κινητό σου χτυπάει και δονείται. Έτσι μπορείς να κοιμηθείς ή να κάνεις άλλες δουλειές χωρίς να μένει ο agent κολλημένος για ώρες.
-
-**Εγκατάσταση:**
-
-```bash
-npm install -g github:akariavoulas/alektor
+```sh
+npm install -g github:akariavoulas/alektor#codex/alektor-v2
 alektor setup
+alektor desktop-install
+alektor phone
+alektor test
+alektor doctor
 ```
 
-**Κινητό:** κατέβασε τη δωρεάν εφαρμογή **ntfy**, πάτα **+** και γράψε το «topic» που δείχνει η εντολή `alektor phone`. Μετά τρέξε `alektor test`. Αν θέλεις μόνο δόνηση, βάλε το κινητό στο αθόρυβο (iPhone) ή διάλεξέ το στις ρυθμίσεις του ntfy (Android).
+`setup [claude|codex|gemini|mcp|all]` merges settings. `desktop-install` adds the tray and clickable toast handler on Windows, or shortcuts on macOS and Linux. `doctor` inspects supported configuration directories and command paths, reports missing hooks/MCP, and sends **one labeled test per detected agent** unless muted. A test checks delivery. Trigger a real task in the agent to verify that it trusts and runs the hook.
 
-**Εγκρίσεις:** κάθε αίτηση έγκρισης στέλνει 2 ειδοποιήσεις στο κινητό, με 1 δευτερόλεπτο διαφορά, και κάθε μία χτυπάει και δονείται.
+## Which Claude sessions send alerts?
 
-**Ένταση:** ρυθμίζεται από την ένταση του υπολογιστή και του κινητού. Οι εγκρίσεις στέλνονται ως «επείγουσες», με τη δυνατότερη δόνηση που επιτρέπει το κινητό.
+| Where Claude Code runs | Which hooks load |
+|---|---|
+| [CLI](https://code.claude.com/docs/en/settings), [VS Code extension](https://code.claude.com/docs/en/vs-code), [Desktop **Code** tab, local](https://code.claude.com/docs/en/desktop) | All share `~/.claude/settings.json` on the execution host. Run setup there. For WSL, SSH or a remote workspace, this may be another machine. |
+| [Remote Control](https://code.claude.com/docs/en/remote-control) from a phone, desktop or browser | The original computer runs the session and its hooks. Keep that computer awake. |
+| [Claude Code cloud](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions) from mobile, web or Desktop | A single-repo checkout reads committed project hooks. Your computer's user settings stay local. Multi-repo cloud sessions skip repo hooks. |
+| Regular Claude Chat, Cowork or a host that disables hooks | Claude Code user hooks cannot cover these surfaces. Use MCP where the host exposes it and permits a tool call. |
 
-**Ελληνικά μηνύματα:** `alektor config language el`
+Update Claude Code, Desktop and the extension. [Claude Code 2.1.233](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21233) fixed missing permission notifications in Desktop and VS Code. Check `/hooks`, project trust and managed policies. `CLAUDE_CONFIG_DIR` can change the user directory.
 
-Δωρεάν, ανοιχτού κώδικα, για όλους.
+[PermissionRequest](https://code.claude.com/docs/en/hooks#permissionrequest) alerts immediately. [Notification](https://code.claude.com/docs/en/hooks#notification) covers other prompts, including input requests. Claude may wait about six seconds before emitting it. Alektor coalesces the delayed permission prompt with the initial request for the same session. `UserPromptSubmit` and `Stop` time the main task. `SubagentStart` and `SubagentStop` time each delegated task separately. Idle reminders and agent-view completion echoes do not generate extra completion alerts.
+
+### Cloud setup · Ρύθμιση cloud
+
+From the repository root, run `alektor project-hooks`. Review and commit **both** `.claude/settings.json` and `.claude/alektor.cjs`. No local path or topic is written to either file.
+
+1. In a **trusted** [cloud environment](https://code.claude.com/docs/en/cloud-environments), set `ALEKTOR_TOPIC` to the topic from `alektor phone`. Anyone with access to that environment may be able to read it. Keep it out of git.
+2. Allow outbound HTTPS to `ntfy.sh`, or set `ALEKTOR_SERVER=https://ntfy.example.org` and allow your server. Subscribe on that server too. [Self-hosted iPhone delivery](https://docs.ntfy.sh/config/#ios-instant-notifications) may require upstream forwarding.
+3. Start a new single-repository session and run `node .claude/alektor.cjs --test` **there**. Check stderr or `~/.alektor/last-error.txt` for HTTP 403, proxy or timeout errors. A local test cannot verify the remote network.
+
+The helper needs Node 18+ and uses system curl when an HTTPS proxy is configured. It only sends push alerts, with no laptop audio. It runs automatically when `CLAUDE_CODE_REMOTE=true`. Set `ALEKTOR_CLOUD=1` for another remote runner. Use `ALEKTOR_MODE=off` there to mute it. A switch on your laptop controls that laptop only.
+
+**Στο cloud** · Χρειάζεται συνεδρία με ένα repo. Τρέξε `alektor project-hooks`, έλεγξε και πρόσθεσε τα δύο αρχεία στο git. Βάλε το `ALEKTOR_TOPIC` στο περιβάλλον της συνεδρίας και επίτρεψε HTTPS προς τον διακομιστή ntfy. Η ειδοποίηση πηγαίνει κατευθείαν στο κινητό.
+
+## Codex, Gemini and MCP
+
+- Codex uses `PermissionRequest` in `~/.codex/hooks.json` and top-level `notify` in `config.toml` for completion. An existing custom notify command is preserved. `CODEX_HOME` is respected.
+- Gemini CLI uses `Notification` and `AfterAgent`.
+- Alektor adds the `notify_user` MCP tool to detected Cursor, Windsurf, Claude Desktop, Gemini CLI, Grok Build, Copilot CLI and VS Code / Copilot configurations. If a client uses a different profile, run `alektor mcp-config` and merge the entry manually. Invalid JSON, including JSON with comments, is left untouched.
+- For a client without hooks, ask the agent to call `notify_user` with `event` set to `approval` or `done`, plus `message` and the session `url` when available. Avoid requesting a second MCP notification when hooks already handle the same event.
+
+## Open the right task
+
+Alektor reads session, task or thread URLs from the event or environment, including `CLAUDE_CODE_SESSION_URL`, `CODEX_TASK_URL`, `CODEX_THREAD_URL` and `ALEKTOR_URL`. Claude's [Remote Control and cloud session IDs](https://code.claude.com/docs/en/env-vars) also supply real links. A local UUID alone doesn't identify a web task.
+
+The ntfy [Click header](https://docs.ntfy.sh/publish/#click-action) and **Open** action prefer HTTPS. Supply `vscode_uri` or `terminal_uri` for a desktop handler. Without a link, desktop activation tries the window PID, title or application. Set `ALEKTOR_WINDOW_PID` or `ALEKTOR_WINDOW_TITLE` for ambiguous windows. Windows uses native toasts. macOS uses terminal-notifier if installed or the native notification API. Linux needs notify-send with action support and wmctrl for focusing X11 windows. Accessibility permissions and Wayland can restrict activation.
+
+**Privacy** · The server sees the topic, alert text and task link, which can include a command or Codex's last message. Anyone who knows a public ntfy topic may read or send alerts. Use a private server for sensitive work. QR codes are generated locally.
+
+## Settings and removal
+
+```sh
+alektor off                          # mute immediately
+alektor on                           # resume with the previous configuration
+alektor notify "Build finished" --url "https://example.org/tasks/42"
+alektor notify --event approval "Review needed"
+alektor config                       # includes your private topic
+alektor config mode both             # both | sound | push | off
+alektor config language el           # el | en
+alektor config beeps 5
+alektor config minSeconds 0          # optional duration threshold
+alektor config approvalRepeat 2
+alektor config repeatGapSeconds 1
+alektor config ntfyServer https://your-server
+```
+
+Environment overrides include `ALEKTOR_MODE`, `ALEKTOR_BEEPS`, `ALEKTOR_TOPIC`, `ALEKTOR_SERVER`, `ALEKTOR_LANG`, `ALEKTOR_MIN_SECONDS`, `ALEKTOR_REPEAT` and `ALEKTOR_REPEAT_GAP`. The ON/OFF switch uses `~/.alektor/off` independently of the configured mode. Exit closes the Windows tray only.
+
+Remove Alektor through Windows Installed Apps, the macOS Uninstall shortcut or `~/.alektor/uninstall.command` on Linux. For npm installs run `alektor uninstall` then `npm uninstall -g alektor`. Setup keeps `.alektor-backup` copies. Uninstall restores unchanged files exactly and removes Alektor entries from files edited later. Private settings remain for reuse. Remove committed cloud hooks separately.
+
+## Development
+
+Run `npm test` with Node.js 18+. The tests use temporary homes and local servers. They measure hook return, first HTTP receipt and WAV player start against a two-second target. Actual phone arrival and audible playback require a device test. Local hooks launch delivery in the background. Sound and push run in parallel. Each POST has a 1.5 s timeout and one retry on network or transient server failures. A lost acknowledgement can cause duplicate delivery.
+
+On Linux with NSIS installed, run `npm ci --ignore-scripts && npm run build && node --test test/installers.test.js`. The only development dependency encodes QR codes for installers. CI builds three artifacts in `dist/` for a future release. It has read-only repository permissions.

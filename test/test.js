@@ -23,6 +23,10 @@ const server = http.createServer((req, res) => {
 function env(extra = {}) {
   return Object.assign({}, process.env, {
     HOME: home,
+    APPDATA: path.join(home, 'AppData', 'Roaming'),
+    XDG_CONFIG_HOME: path.join(home, '.config'),
+    CODEX_HOME: path.join(home, '.codex'),
+    CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
     USERPROFILE: home,
     ALEKTOR_SERVER: `http://127.0.0.1:${server.address().port}`,
     ALEKTOR_MODE: 'push',
@@ -31,7 +35,19 @@ function env(extra = {}) {
 }
 
 // async: the fake ntfy server lives in this process, so we must not block the event loop
-function run(args, input, extra) {
+async function run(args, input, extra) {
+  const count = received.length;
+  const result = await runProcess(args, input, extra);
+  // Hook invocations return before their worker completes delivery.
+  if (args[0] === 'hook' && !input?.includes('UserPromptSubmit') && !extra?.ALEKTOR_MIN_SECONDS) {
+    const until = Date.now() + 4000;
+    while (received.length === count && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 15));
+    assert.ok(received.length > count, 'missing hook delivery: ' + result.stderr);
+  }
+  return result;
+}
+
+function runProcess(args, input, extra) {
   return new Promise((resolve) => {
     const p = spawn(process.execPath, [BIN, ...args], { env: env(extra) });
     let stdout = '', stderr = '';

@@ -1,0 +1,49 @@
+name: Alektor installers
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        node: [18, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y nsis
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: node --test test/installers.test.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Alektor-Windows
+          path: dist/Alektor-Setup.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Alektor-macOS
+          path: dist/Alektor.command
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Alektor-Linux
+          path: dist/alektor-linux.sh
+          if-no-files-found: error
