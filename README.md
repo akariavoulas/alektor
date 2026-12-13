@@ -8,11 +8,11 @@
 
 **Ελληνικά** · Ο Αλέκτωρ σε ειδοποιεί με ήχο και στο κινητό, ακόμη κι αν κοιτάς το παράθυρο του agent. Δύο επείγουσες ειδοποιήσεις με διαφορά ενός δευτερολέπτου για έγκριση, μία για ολοκλήρωση. Όταν υπάρχει σύνδεσμος, πάτησε την ειδοποίηση για να ανοίξεις την εργασία.
 
-## Download the v2.5 preview · Λήψη
+## Download · Λήψη
 
-The buttons above open GitHub Actions. Artifacts are available only after a successful build. Sign in, open a successful **Alektor installers** run for the branch you trust and download your OS under **Artifacts**. Extract the ZIP. These preview builds are unsigned. No v2.5 release has been published.
+The buttons above open the latest published release. Choose the installer for your system under **Assets**. Changes in a draft pull request are only in the development build.
 
-Τα κουμπιά ανοίγουν το GitHub Actions. Συνδέσου, διάλεξε επιτυχημένο build και κατέβασε το αρχείο του συστήματός σου από τα **Artifacts**. Αποσυμπίεσε το ZIP.
+Τα κουμπιά ανοίγουν την τελευταία δημοσιευμένη έκδοση. Στα **Assets** διάλεξε το αρχείο για το σύστημά σου. Οι αλλαγές ενός πρόχειρου PR υπάρχουν μόνο στη δοκιμαστική έκδοση.
 
 | System | Install | Controls |
 |---|---|---|
@@ -107,6 +107,10 @@ The helper needs Node 18+ and uses system curl when an HTTPS proxy is configured
 
 ## Tap to return · Πάτησε για επιστροφή
 
+**VS Code, Cursor και Windsurf** · Αν το παράθυρο υπάρχει, το Alektor το επαναφέρει και το φέρνει μπροστά, ακόμη κι αν άλλαξε ο τίτλος. Δεν ζητά να ανοίξει ξανά ο φάκελος. Αν το πρόγραμμα είναι κλειστό, μπορεί να ανοίξει τον τοπικό φάκελο του έργου. Εξαιρούνται ο προσωπικός φάκελος και η ρίζα του δίσκου.
+
+**Claude Code στο κινητό** · Με ενεργή σύνδεση Remote Control, το Claude Code 2.1.199 και νεότερο δίνει στο hook το αναγνωριστικό της συνεδρίας. Το πάτημα οδηγεί εκεί. Αν λείπει έγκυρο αναγνωριστικό ή σύνδεσμος, ανοίγει η λίστα Code. Στο `alektor.log`, το `code-session` σημαίνει ότι στάλθηκε συγκεκριμένη συνεδρία και το `code-list` ότι στάλθηκε η λίστα.
+
 **Στο κινητό** · Πάτησε την ειδοποίηση ή το **Open**. Το Claude ανοίγει με `claude://` όταν λείπει η διεύθυνση της συνομιλίας. Το Claude Code ανοίγει με `claude://code` ή με τον σύνδεσμο της απομακρυσμένης συνεδρίας. Αν ξέρουμε τη συγκεκριμένη συνομιλία, χρησιμοποιούμε το HTTPS της, γιατί δεν υπάρχει τεκμηριωμένη διαδρομή κινητού για συγκεκριμένο chat. Το iOS μπορεί τότε να ανοίξει Safari. Για το ChatGPT και το Codex στο κινητό διατηρούμε το HTTPS.
 
 **Στον υπολογιστή** · Το πάτημα προτιμά την εγκατεστημένη εφαρμογή. Το Claude Desktop ανοίγει τη γνωστή συνομιλία ή τις πρόσφατες. Αν δεν υπάρχει σύνδεσμος εφαρμογής, το Alektor αναζητά το παράθυρο ή την εγκατεστημένη εφαρμογή πριν δοκιμάσει τον browser. Αν βλέπεις ήδη το παράθυρο, το πάτημα κλείνει την ειδοποίηση.
@@ -120,8 +124,12 @@ The helper needs Node 18+ and uses system curl when an HTTPS proxy is configured
 | Claude Desktop Chat, Cowork | [Claude mobile](https://support.claude.com/en/articles/14898120-open-the-claude-mobile-app-with-a-link) via `claude://` without a chat URL. Keep an exact conversation HTTPS link when known. No mobile chat-specific scheme is assumed. | [Claude Desktop](https://support.claude.com/en/articles/14729294-open-claude-desktop-with-a-link) via `claude://claude.ai/chat/<id>` or `claude://claude.ai/recents`. MCP can supply `url` or `conversation_id`. |
 | Claude Code | `claude://code/<session-id>` for [Remote Control](https://code.claude.com/docs/en/remote-control) or [cloud sessions](https://code.claude.com/docs/en/env-vars). Otherwise `claude://code`. Local UUIDs stay local. | Use the Code app link or a supplied terminal or editor route. Support for opening Code inside Claude Desktop depends on the installed version. |
 | Codex app, CLI and ChatGPT | An exact HTTPS task link or [Codex Web](https://chatgpt.com/codex). No verified mobile URI scheme for ChatGPT was found. | Open [`codex://threads/<uuid>`](https://github.com/openai/codex/blob/main/codex-rs/tui/src/thread_links.rs) when a local thread ID is known, even if a different web URL was supplied. Otherwise prefer the app or terminal. |
-| Cursor, Windsurf, VS Code and Copilot | The task URL or [Cursor](https://cursor.com/), [Windsurf](https://windsurf.com/), [VS Code](https://code.visualstudio.com/) or [Copilot](https://github.com/copilot). | Focus or launch the editor. A [VS Code file URI](https://github.com/microsoft/vscode-docs/blob/main/docs/configure/command-line.md) can locate a project. |
+| Cursor, Windsurf, VS Code and Copilot | The task URL or [Cursor](https://cursor.com/), [Windsurf](https://windsurf.com/), [VS Code](https://code.visualstudio.com/) or [Copilot](https://github.com/copilot). | Restore and focus the existing editor. If no window is found, launch the installed editor with a verified local project folder when possible. |
 | Gemini CLI, Grok and other local agents | A supplied task URL, [Gemini](https://gemini.google.com/app), [Grok](https://grok.com/) or the known service home. | Focus the source window or terminal when available. |
+
+**Remote Control** · Claude Code 2.1.199+ supplies [`CLAUDE_CODE_BRIDGE_SESSION_ID`](https://code.claude.com/docs/en/env-vars) to [hooks](https://code.claude.com/docs/en/hooks) while connected. Alektor checks that ID, then [`CLAUDE_CODE_REMOTE_SESSION_ID`](https://code.claude.com/docs/en/cloud-environments#link-output-back-to-the-session) for cloud sessions, then a remote `session_id` in the event. A `cse_` ID becomes `session_` for the transcript. An exact [mobile Code link](https://support.claude.com/en/articles/14898120-open-the-claude-mobile-app-with-a-link) takes precedence over a generic Code link. The log shows `code-session` or `code-list` without recording the ID. Claude may show the list if the session is unknown.
+
+**Editor clicks** · A matching window ends the search even if the title changed or Windows declined focus. Alektor never sends an editor file URI to an external protocol handler. For a closed editor it can pass the hook's project directory as a [normal launch argument](https://github.com/microsoft/vscode-docs/blob/main/docs/configure/command-line.md). Home directories, drive roots, inaccessible folders and paths from MCP links are excluded. A launcher that cannot accept a folder just starts the app.
 
 Hooks accept `session_url`, `thread_url`, `task_url`, `CLAUDE_CODE_SESSION_URL`, `CODEX_TASK_URL`, `CODEX_THREAD_URL` and `ALEKTOR_URL`. Other clients can supply `home_url` or `ALEKTOR_HOME_URL`. Setup marks Claude Desktop with `ALEKTOR_MCP_SOURCE=claude-chat`. An unidentified client or manual test without a valid URL uses [Alektor's page](https://github.com/akariavoulas/alektor). Desktop-only URIs and folder names stay local.
 

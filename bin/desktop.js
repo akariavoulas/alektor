@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
-const { home, safeLink, disabled, logStep, reportFailure } = require('./alerts.cjs');
+const { home, safeLink, editors, projectFolder, disabled, logStep, reportFailure } = require('./alerts.cjs');
 const script = path.join(home, 'alektor.js');
 
 /** Build a small WAV file with N short "tik" beeps. */
@@ -142,20 +142,31 @@ async function activate(uri) {
 }
 
 function macApp(app) {
-  return ({ Code: 'Visual Studio Code', iTerm2: 'iTerm', WindowsTerminal: 'Terminal' })[app] || app;
+  return ({ Code: 'Visual Studio Code', 'Code - Insiders': 'Visual Studio Code - Insiders',
+    iTerm2: 'iTerm', WindowsTerminal: 'Terminal' })[app] || app;
 }
 
 // A web fallback is never an instruction to open a second window after
 // successfully focusing the agent. Only pass known local routes to the OS.
 function desktopRoute(target) {
   const link = safeLink(target.desktopUrl);
-  const native = link && !link.startsWith('https:') ? link : undefined;
+  // Never send an editor file URI to a protocol handler, even for an old
+  // notification. VS Code treats those as external file-open requests.
+  const native = link && !/^(?:https|vscode(?:-insiders)?):/.test(link) && !editors.has(target.app) ? link : undefined;
   let browser = [target.url, link, target.homeUrl].map(safeLink).find(url => url?.startsWith('https:'));
   if (!browser && native?.startsWith('claude://')) {
     if (native.startsWith('claude://code')) browser = native.replace('claude://', 'https://claude.ai/');
     else browser = native === 'claude://' ? 'https://claude.ai/recents' : native.replace('claude:', 'https:');
   }
   return { native, browser };
+}
+
+function localProject(target) {
+  if (!editors.has(target.app) || !projectFolder(target.projectDir) || !path.isAbsolute(target.projectDir)) return;
+  try {
+    const dir = fs.realpathSync.native(target.projectDir);
+    if (projectFolder(dir) && fs.statSync(dir).isDirectory()) return dir;
+  } catch { /* Missing or inaccessible. Launch the editor without arguments. */ }
 }
 
 const linuxApps = new Map([
@@ -168,10 +179,13 @@ const linuxApps = new Map([
 async function focus(target) {
   const { native, browser } = desktopRoute(target);
   const { pid, windowTitle, app } = target;
+  const editor = editors.has(app);
   if (process.platform === 'win32') {
     await run(windowsShell(), powershell('toast', 'Focus'), {
       trace: step => logStep('activation ' + step, target.deliveryId),
-      env: { ...process.env, ALEKTOR_DELIVERY_ID: target.deliveryId || '-', ALEKTOR_ACTIVATE: JSON.stringify({ ...target, desktopUrl: native, browserUrl: browser }) },
+      env: { ...process.env, ALEKTOR_DELIVERY_ID: target.deliveryId || '-', ALEKTOR_ACTIVATE: JSON.stringify({
+        ...target, desktopUrl: native, browserUrl: browser, projectDir: localProject(target),
+      }) },
     });
   } else if (process.platform === 'darwin') {
     // All dynamic strings are argv, never AppleScript source.
@@ -190,17 +204,20 @@ async function focus(target) {
         end if
         set frontmost of agentProcess to true
         if wantedTitle is not "" then
-          tell agentProcess to perform action "AXRaise" of first window whose name contains wantedTitle
-          return "project"
+          try
+            tell agentProcess to perform action "AXRaise" of first window whose name contains wantedTitle
+            return "project"
+          end try
         end if
         return "raised"
       end tell
     end run`;
     const focused = await run('osascript', ['-e', source, '--', String(pid || 0), macApp(app), windowTitle || '']);
-    if (focused === 'active' || (target.projectLink && focused === 'project')) return;
+    if (focused === 'active' || (editor && focused)) return;
     if (native && await run('open', [native]) !== null) return;
     if (focused === 'raised' || focused === 'project') return;
-    if (app && await run('open', ['-a', macApp(app)]) !== null) return;
+    const dir = localProject(target);
+    if (app && await run('open', ['-a', macApp(app), ...(dir ? [dir] : [])]) !== null) return;
     if (browser) await run('open', [browser]);
   } else {
     const list = await run('wmctrl', ['-lpx']);
@@ -210,13 +227,13 @@ async function focus(target) {
     const matchesApp = row => includes(row[3] || '', app);
     const row = rows.find(r => Number(r[2]) === pid && matchesTitle(r))
       || rows.find(r => Number(r[2]) === pid)
-      || rows.find(r => matchesApp(r) && matchesTitle(r)) || rows.find(matchesTitle) || rows.find(matchesApp);
+      || rows.find(r => matchesApp(r) && matchesTitle(r)) || (!editor && rows.find(matchesTitle)) || rows.find(matchesApp);
     let raised = false;
     if (row && /^0x[0-9a-f]+$/i.test(row[0])) {
       const active = await run('xprop', ['-root', '_NET_ACTIVE_WINDOW']);
       if (Number(active?.match(/0x[0-9a-f]+/i)?.[0]) === Number(row[0])) return;
       raised = await run('wmctrl', ['-ia', row[0]]) !== null;
-      if (raised && target.projectLink && matchesTitle(row)) return;
+      if (editor) return;
     }
     if (native) {
       const scheme = native.split(':')[0];
@@ -224,13 +241,15 @@ async function focus(target) {
       if (handler && await run('xdg-open', [native]) !== null) return;
     }
     if (raised) return;
+    const dir = localProject(target);
+    const args = dir ? [dir] : [];
     const folders = [process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'),
       ...(process.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':')];
     for (const id of linuxApps.get(app) || []) {
-      if (await run('gtk-launch', [id]) !== null) return;
+      if (await run('gtk-launch', [id, ...args]) !== null) return;
       const file = folders.map(dir => path.join(dir, 'applications', id + '.desktop')).find(fs.existsSync);
       if (file) {
-        await run('gio', ['launch', file]);
+        await run('gio', ['launch', file, ...args]);
         return;
       }
     }

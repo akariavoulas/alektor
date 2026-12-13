@@ -27,9 +27,11 @@ function Get-Process($Id) {
     return $script:Windows
 }
 function Get-CimInstance { return @{ ParentProcessId = 3 } }
-function Set-AlektorForeground($Handle) {
+function Set-AlektorForeground($Handle, $ProcessId) {
     $script:Last = $Handle
+    $script:LastPid = $ProcessId
     if ($Handle -eq $script:Active) { return 'active' }
+    if ($script:Denied) { return 'denied' }
     return 'raised'
 }
 function Write-AlektorLog {}
@@ -48,14 +50,47 @@ Open-AlektorTarget $Target
 if ($script:Last -ne 55 -or $script:Links.Count) { throw 'Renderer was selected instead of the active parent' }
 $script:Active = 0
 Open-AlektorTarget $Target
-if ($script:Last -ne 55 -or $script:Links[0] -ne $Target.desktopUrl) { throw 'Wrong project' }
+if ($script:Last -ne 55 -or $script:Links.Count) { throw 'Raised editor also opened a link' }
 $Target.pid = 2
 Open-AlektorTarget $Target
-if ($script:Last -ne 42) { throw 'PID should win' }
+if ($script:Last -ne 42 -or $script:LastPid -ne 2 -or $script:Links.Count) { throw 'PID should win without opening anything' }
 $Target.started = '0'
 $Target.projectLink = $true
 Open-AlektorTarget $Target
-if ($script:Last -ne 55 -or $script:Links.Count -ne 2) { throw 'Reused process or duplicate project' }
+if ($script:Last -ne 55 -or $script:Links.Count) { throw 'Reused process or duplicate project' }
+
+# The 2.5.0 regression: the hook cwd was the user profile, not part of
+# the title. Even if Windows denies focus, never try an external open.
+$SavedWindows = $script:Windows
+function Test-Path($LiteralPath, $PathType) { return $PathType -eq 'Container' }
+foreach ($App in 'Code', 'Code - Insiders', 'Cursor', 'Windsurf') {
+    $script:Windows = @(
+        [PSCustomObject]@{Id=8;SessionId=21;MainWindowTitle='MaestroDev';MainWindowHandle=81;ProcessName='Other'}
+        [PSCustomObject]@{Id=9;SessionId=21;MainWindowTitle='README';MainWindowHandle=92;ProcessName=$App}
+    )
+    $Editor = @{app=$App;pid=9;windowTitle='MaestroDev';projectLink=$true;desktopUrl='vscode://file/C:/Users/MaestroDev/'}
+    foreach ($Deny in $false, $true) {
+        $script:Denied = $Deny
+        $script:Last = 0
+        Open-AlektorTarget $Editor
+        if ($script:Last -ne 92 -or $script:Links.Count) { throw "$App external-open regression" }
+        $Editor.pid = $null
+    }
+    $script:Denied = $false
+    $script:Windows = @()
+    $script:Installed = "C:\Tools\$App.exe"
+    Open-AlektorTarget $Editor
+    if ($script:Links.Count -ne 1 -or $script:Links[0] -ne $script:Installed -or $script:ArgsSeen) { throw "$App opened a home URI" }
+    $Editor.projectDir = 'C:\'
+    Open-AlektorTarget $Editor
+    if ($script:ArgsSeen) { throw "$App opened a drive root" }
+    $Editor.projectDir = 'C:\Work\My project'
+    Open-AlektorTarget $Editor
+    if ($script:Links[-1] -ne $script:Installed -or $script:ArgsSeen -ne '"C:\Work\My project"') { throw "$App lost the closed project" }
+    $script:Links = @()
+    $script:Installed = $null
+}
+$script:Windows = $SavedWindows
 $Chat = @{ app='Claude';desktopUrl='claude://claude.ai/chat/test';browserUrl='https://claude.ai/chat/test' }
 Open-AlektorTarget $Chat
 if ($script:Links[-1] -ne $Chat.desktopUrl) { throw 'Installed Claude must use the app route' }
