@@ -19,6 +19,7 @@
   <Capabilities>
     <uap3:Capability Name="userNotificationListener"/>
     <rescap:Capability Name="runFullTrust"/>
+    <rescap:Capability Name="unvirtualizedResources"/>
   </Capabilities>
   <Applications>
     <Application Id="Sensor" Executable="Alektor.Sensor.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">

@@ -20,6 +20,35 @@ const { Tasks, Correlation, observation, identity } = require('../bin/task-state
 const { mask, supervise } = require('../bin/sensor');
 const { createBroker, listen, request } = require('../bin/event-broker');
 fs.mkdirSync(home, { recursive: true });
+
+test('generated sparse package declares Win32 and listener capabilities and matches the EXE identity', t => {
+  // Run the real renderer in isolation, without touching a maintainer's signed staging files.
+  const root = path.join(dir, 'manifest-build');
+  for (const file of ['package.json', 'installer/sensor-build.js', 'native/windows/Alektor.Sensor/profiles.json',
+    'native/windows/identity/AppxManifest.xml', 'native/windows/identity/app.manifest']) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '..', file), path.join(root, file));
+  }
+  t.mock.method(require('node:child_process'), 'execFileSync', () => {});
+  const { prepare, stage } = require(path.join(root, 'installer/sensor-build.js'));
+  prepare({ ALEKTOR_PUBLISHER: 'CN=Example & Test', ALEKTOR_REVISION: '12' });
+  const pkg = fs.readFileSync(path.join(stage, 'identity/AppxManifest.xml'), 'utf8');
+  const exe = fs.readFileSync(path.join(stage, 'app.manifest'), 'utf8');
+  const capabilities = pkg.match(/<Capabilities>([\s\S]*?)<\/Capabilities>/)?.[1];
+  assert.match(capabilities, /<rescap:Capability\s+Name="runFullTrust"\s*\/>/);
+  assert.match(capabilities, /<rescap:Capability\s+Name="unvirtualizedResources"\s*\/>/);
+  assert.match(capabilities, /<uap3:Capability\s+Name="userNotificationListener"\s*\/>/);
+  assert.match(pkg, /<uap10:AllowExternalContent>true<\/uap10:AllowExternalContent>/);
+  const name = pkg.match(/<Identity\b[^>]*\bName="([^"]+)"/)[1];
+  const publisher = pkg.match(/<Identity\b[^>]*\bPublisher="([^"]+)"/)[1];
+  const id = pkg.match(/<Application\b[^>]*\bId="([^"]+)"/)[1];
+  assert.equal(publisher, 'CN=Example &amp; Test');
+  const msix = exe.match(/<msix\b[^>]+>/)[0];
+  assert.ok(msix.includes('packageName="' + name + '"'));
+  assert.ok(msix.includes('publisher="' + publisher + '"'));
+  assert.ok(msix.includes('applicationId="' + id + '"'));
+});
+
 const snap = (State, Window = 42, Scope = '1') => ({
   App: 'Claude', Source: 'uia', State, Pid: 55, Process: 'Claude', Window, Scope,
 });
