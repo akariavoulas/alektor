@@ -1,8 +1,14 @@
-# 🐓 Alektor
+# 🐓 Alektor — Wake the human.
 
-[![Download Windows](https://img.shields.io/badge/Download-Windows-1769aa)](https://github.com/akariavoulas/alektor/releases/latest)
-[![Download macOS](https://img.shields.io/badge/Download-macOS-30363d)](https://github.com/akariavoulas/alektor/releases/latest)
-[![Download Linux](https://img.shields.io/badge/Download-Linux-20744a)](https://github.com/akariavoulas/alektor/releases/latest)
+**Stop babysitting your AI agent.** Get a sound + desktop notification and a push on your phone when Claude Code, Codex or another compatible agent finishes a task or needs your approval. Tap the alert to open the agent.
+
+[![Download for Windows](https://img.shields.io/badge/Download-Windows%20(signed)-1769aa?style=for-the-badge)](https://github.com/akariavoulas/alektor/releases/latest/download/Alektor-Setup.exe)
+
+Free · Open source (MIT) · Signed Windows installer · Built by [Andreas Kariavoulas](https://akariavoulas.github.io/apps/), independent app developer
+
+> macOS and Linux installers are coming soon. You can already run Alektor from source with Node.js (see *Development* below).
+>
+> **Privacy:** phone alerts are delivered through [ntfy](https://ntfy.sh). The ntfy server sees the alert title, text and link. For confidential work use your own private ntfy server (Settings → ntfyServer).
 
 **Wake the human.** Hear five soft beeps and get a desktop notification when your AI agent needs you. Your phone gets two urgent [ntfy](https://ntfy.sh) alerts one second apart for approval, or one high-priority alert when a task finishes. Alektor never checks whether the window has focus.
 
@@ -17,8 +23,8 @@ The buttons above open the latest published release. Choose the installer for yo
 | System | Install | Controls |
 |---|---|---|
 | Windows | Run **Alektor-Setup.exe**. Node.js LTS installs via winget if needed. | The tray shows Chat and Code at sign-in. Green means at least one is on. Grey means both are off. Switch either from the tray or Start menu. |
-| macOS | Extract **Alektor-macOS.zip** and open **Install Alektor.app**. The original .command installer also works. | Desktop ON, OFF, Test and Uninstall shortcuts |
-| Linux | Open **alektor-linux.sh** and select Run. Dialogs require Zenity or KDialog. Terminal fallback is available with `bash ./alektor-linux.sh`. | Desktop launchers for ON, OFF and Test. Some desktops require “Allow Launching”. |
+| macOS | *Installer coming soon.* Extract **Alektor-macOS.zip** and open **Install Alektor.app**. The original .command installer also works. | Desktop ON, OFF, Test and Uninstall shortcuts |
+| Linux | *Installer coming soon.* Open **alektor-linux.sh** and select Run. Dialogs require Zenity or KDialog. Terminal fallback is available with `bash ./alektor-linux.sh`. | Desktop launchers for ON, OFF and Test. Some desktops require “Allow Launching”. |
 
 Setup finds supported local agents, backs up their settings, configures hooks and MCP, and shows a Greek connection summary. No terminal is needed for graphical setup. Windows asks before closing a running Claude Desktop. Keep work saved. The private QR code and test are for phone pairing. macOS and Linux use your Node.js or download a local copy for x64/arm64 and verify its SHA-256 against Node's manifest. The CLI goes in `~/.local/bin` on these systems.
 
