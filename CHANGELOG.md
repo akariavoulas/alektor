@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6.0 — Unreleased
+
+- Add a Windows sensor with UI Automation, optional signed notification identity, local task tracking, and English/Greek diagnostics. Chat and Code also control monitoring without restarting Claude.
+- Keep sensor event text local and discard it after classification. Windows sensor installations redact automatic hook and MCP phone alerts too. Exact phone conversation links are opt-in.
+- See the [Greek laptop test](docs/TEST-v2.6-el.md) and [Windows build and signing steps](docs/BUILD-v2.6.md). Live coverage depends on the application exposing suitable signals.
+
 ## 2.5.1 — Unreleased
 
 - Restore the existing VS Code, Insiders, Cursor or Windsurf window on a click, even when its title differs from the hook folder. Avoid external file requests. Only a closed editor can receive a local project directory, excluding home and drive roots.

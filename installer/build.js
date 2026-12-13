@@ -42,6 +42,10 @@ try {
     if (name.endsWith('.msix') && process.platform !== 'win32' && !fs.existsSync(source)) continue;
     fs.copyFileSync(source, path.join(stage, name));
   }
+  const identity = fs.readFileSync(path.join(sensor.stage, 'identity', 'AppxManifest.xml'), 'utf8');
+  const version = identity.match(/<Identity [^>]*Version="([0-9.]+)"/)?.[1];
+  if (!version?.startsWith(require('../package.json').version + '.')) throw Error('Run sensor:prepare first');
+  fs.writeFileSync(path.join(stage, 'sensor-version.txt'), version);
   const flag = process.platform === 'win32' ? '/' : '-';
   run('makensis', flag + 'V2', flag + 'INPUTCHARSET', 'UTF8', 'alektor.nsi');
   fs.copyFileSync(path.join(stage, 'Alektor-Setup.exe'), path.join(dist, 'Alektor-Setup.exe'));

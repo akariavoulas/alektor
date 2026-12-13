@@ -29,30 +29,37 @@ function Remove-AlektorIdentity {
     if ($Previous) { Remove-AppxPackage -Package $Previous.PackageFullName -ErrorAction Stop }
     Remove-ItemProperty $IdentityKey SensorPackage
 }
+function Test-AlektorExternalLocation {
+    $Command = Get-Command Add-AppxPackage -ErrorAction SilentlyContinue
+    return ($Command -and $Command.Parameters.ContainsKey('ExternalLocation'))
+}
 function Install-AlektorSensor {
     $Exe = Join-Path $InstallDir 'Alektor.Sensor.exe'
     $Package = Join-Path $InstallDir 'Alektor.Sensor.msix'
     Copy-Item (Join-Path $PSScriptRoot 'Alektor.Sensor.exe') $Exe -Force
     $Incoming = Join-Path $PSScriptRoot 'Alektor.Sensor.msix'
-    if (!(Test-Path $Incoming) -or [Environment]::OSVersion.Version.Build -lt 19041) {
+    if (!(Test-Path $Incoming) -or !(Test-AlektorExternalLocation)) {
         Remove-AlektorIdentity
         return
     }
     Copy-Item $Incoming $Package -Force
     try {
-        $Signature = Get-AuthenticodeSignature $Package
+        # AppX deployment verifies the MSIX signature and publisher. The helper
+        # must itself be signed by the same publisher before we enable identity.
         $Helper = Get-AuthenticodeSignature $Exe
-        if ($Signature.Status -ne 'Valid' -or $Helper.Status -ne 'Valid' -or
-            $Signature.SignerCertificate.Thumbprint -ne $Helper.SignerCertificate.Thumbprint) {
+        if ($Helper.Status -ne 'Valid') {
             Remove-AlektorIdentity
             return
         }
-        $Subject = $Signature.SignerCertificate.Subject
+        $Subject = $Helper.SignerCertificate.Subject
         $Prior = Get-AppxPackage -Name Alektor.Sensor | Where-Object { $_.Publisher -eq $Subject }
         if ($Prior -and $Prior.PackageFullName -ne (Get-ItemProperty $IdentityKey).SensorPackage) {
             throw 'Unexpected existing registration'
         }
-        Add-AppxPackage -Path $Package -ExternalLocation $InstallDir -ErrorAction Stop
+        $Revision = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'sensor-version.txt') -Raw
+        if (!$Prior -or [version]$Prior.Version -ne [version]$Revision.Trim()) {
+            Add-AppxPackage -Path $Package -ExternalLocation $InstallDir -ErrorAction Stop
+        }
         $Active = Get-AppxPackage -Name Alektor.Sensor | Where-Object { $_.Publisher -eq $Subject }
         if (!$Active) { throw 'Identity missing' }
         New-ItemProperty $IdentityKey SensorPackage -Value $Active.PackageFullName -Force | Out-Null

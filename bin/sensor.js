@@ -5,10 +5,9 @@ const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 const { home, disabled } = require('./alerts.cjs');
 const executable = path.join(process.env.LOCALAPPDATA || home, 'Programs', 'Alektor', 'Alektor.Sensor.exe');
-const applications = new Map([
-  ['Claude', 1], ['Cowork', 1], ['ChatGPT', 1], ['Codex', 2], ['Cursor', 2], ['VS Code', 2],
-]);
-const statuses = new Set(['identity', 'error', 'Allowed', 'Denied', 'Unspecified', 'listening']);
+const { channelBit } = require('./task-state');
+const { createBroker, listen } = require('./event-broker');
+const statuses = new Set(['identity', 'error', 'Allowed', 'Denied', 'Unspecified', 'listening', 'receiving']);
 function mask() {
   try {
     if (JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).mode === 'off') return 0;
@@ -48,7 +47,7 @@ function supervise({ launch, status, observe, reset, switches = mask, now = Date
           last = now();
           if (last - started > 60000) failures = 0;
           status(item.Status);
-        } else if (applications.get(item?.App) & previous) observe(item, send);
+        } else if (channelBit(item?.App) & previous) observe(item);
       });
     }
     if (!worker) return;
@@ -64,16 +63,23 @@ function supervise({ launch, status, observe, reset, switches = mask, now = Date
 }
 
 function main() {
+  const { loadConfig, notify } = require('./alektor');
+  const broker = createBroker({
+    switches: mask, config: loadConfig, deliver: payload => notify(payload, true),
+    diagnostic: line => supervisor.send(line),
+  });
+  const server = listen(broker.decide);
   const supervisor = supervise({
     launch: () => spawn(executable, ['--watch'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }),
     status: value => process.stdout.write(value + '\n'),
-    observe() {}, reset() {},
+    observe: item => broker.observe(item).catch(() => process.stdout.write('error\n')),
+    reset: broker.reset,
   });
   const commands = readline.createInterface({ input: process.stdin });
   commands.on('line', line => { if (line === 'show') supervisor.send('show'); });
   const timer = setInterval(supervisor.tick, 500);
-  commands.on('close', () => { clearInterval(timer); supervisor.close(); });
+  commands.on('close', () => { clearInterval(timer); server.close(); supervisor.close(); });
   supervisor.tick();
 }
 if (require.main === module) main();
-module.exports = { supervise, mask, applications, executable };
+module.exports = { supervise, mask, executable };

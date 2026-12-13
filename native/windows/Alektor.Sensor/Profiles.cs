@@ -12,6 +12,12 @@ internal sealed record Profiles(App[] Apps, string[] Stop, string[] Allow, strin
     public static Profiles Load()
     {
         using var stream = typeof(Profiles).Assembly.GetManifestResourceStream("Alektor.Sensor.profiles.json")!;
+        return Read(stream);
+    }
+
+    internal static Profiles Read(Stream stream)
+    {
+        if (stream.Length > 32768) throw new InvalidDataException();
         var p = JsonSerializer.Deserialize<Profiles>(stream, new JsonSerializerOptions {
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
             RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true
@@ -26,6 +32,15 @@ internal sealed record Profiles(App[] Apps, string[] Stop, string[] Allow, strin
                 l.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128 || s.Any(char.IsControl))))
             throw new InvalidDataException();
         return p;
+    }
+
+    // Signed package updates may only adjust labels, never expand app access.
+    internal Profiles Update(Stream stream)
+    {
+        var next = Read(stream);
+        if (!Apps.Zip(next.Apps).All(pair => pair.First.Processes.SequenceEqual(pair.Second.Processes)
+            && pair.First.Toasts.SequenceEqual(pair.Second.Toasts))) throw new InvalidDataException();
+        return next;
     }
 
     public static bool Match(string[] labels, string? value) => value is { Length: <= 160 }

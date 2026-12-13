@@ -1,6 +1,7 @@
 # Only step names, exception types and codes. Never log notification text,
 # URLs, command arguments, configuration contents or the activation token.
 function Write-AlektorLog([string]$Step, $Failure) {
+    if ($env:ALEKTOR_DELIVERY_ID -eq 'sensor') { return }
     $Id = $env:ALEKTOR_DELIVERY_ID
     if ($Id -notmatch '^[a-f0-9]{10}$') { $Id = '-' }
     $Entry = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ') + " [$Id] $Step"

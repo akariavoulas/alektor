@@ -21,6 +21,8 @@ const { registeredName, observe, summary } = require('./connections');
 const { removeInstalledFiles, installSelf, setup, switchChannel, claudeDiagnostics, mcpEntry, detectAgents, projectHooks, uninstall } = require('./integrations');
 const { playSound, desktopPopup, desktopInstall, activate } = require('./desktop');
 const crypto = require('node:crypto');
+const broker = require('./event-broker');
+const { apps, identity, conversation } = require('./task-state');
 const VERSION = '2.6.0';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 
@@ -34,6 +36,7 @@ const DEFAULTS = {
   topic: '', // secret ntfy topic (random by default)
   language: 'en',
   minSeconds: 0, // "done" alerts only for tasks that ran at least this long (0 = always alert)
+  exactPhoneLinks: false, // opt into supported conversation links on sensor installs
   desktopPopup: true, // also show a desktop notification when possible
   approvalRepeat: 2, // phone alerts sent for each approval request (each one rings + vibrates)
   repeatGapSeconds: 1, // seconds between the repeated phone alerts
@@ -104,12 +107,34 @@ function background(command, payload) {
   child.unref();
 }
 
+// Sensor installs also redact the hook/MCP event when it wins correlation.
+// A URL for the local desktop must never become an implicit phone destination.
+function privateAlert(cfg, p) {
+  const app = p.app || (p.target.app === 'Code' || p.target.app === 'Code - Insiders' ? 'VS Code' : p.target.app);
+  const event = p.event === 'approval' ? 'approval' : 'done';
+  const agent = p.kind === 'claude' ? 'Claude' : ['codex', 'codex-hook'].includes(p.kind) ? 'Codex' : app;
+  const fallback = agent === 'Claude' && p.channel === 'code' ? 'claude://code' :
+    apps.get(agent)?.[2] || target({}, p.kind || app, {}).homeUrl;
+  const url = cfg.exactPhoneLinks === true ? conversation(agent, p.target.url) : undefined;
+  const title = app + ' · ' + (event === 'approval' ? t(cfg).approvalTitle : t(cfg).doneTitle);
+  return { event, channel: p.channel, app, title, message: app, target: p.target,
+    phoneTarget: { url, homeUrl: fallback }, source: p.source, sensor: p.sensor };
+}
+
 async function notify(p = {}, worker = false) {
   const cfg = loadConfig();
   const mode = p.mode || cfg.mode;
   const result = { event: p.event || 'info', sound: null, push: null, popup: false };
   if (disabled(p.channel) || mode === 'off') return result;
-  p.deliveryId = crypto.randomBytes(5).toString('hex');
+  if (p.sensor || (p.source && broker.installed())) {
+    const { id, pid, subagent } = p;
+    p = privateAlert(cfg, p);
+    if (!p.sensor && apps.get(p.app)?.[0] === p.channel) {
+      const accepted = await broker.request({ app: p.app, event: p.event, source: p.source, id, pid, subagent });
+      if (accepted === false || disabled(p.channel)) return result;
+    }
+  }
+  p.deliveryId = p.sensor ? 'sensor' : crypto.randomBytes(5).toString('hex');
   const trace = step => logStep(step, p.deliveryId);
   p.target ||= target(p);
   const body = alertBody(cfg, p);
@@ -133,7 +158,7 @@ async function notify(p = {}, worker = false) {
     result.popup = true;
   } else trace('desktop disabled');
   [result.push, result.sound] = await Promise.all([sent, sound]);
-  if (worker && result.push && !result.push.ok) reportFailure(result.push.error);
+  if (worker && !p.sensor && result.push && !result.push.ok) reportFailure(result.push.error);
   return result;
 }
 
@@ -177,7 +202,9 @@ async function hook(kind, raw) {
   }
   if (p) {
     p.message = p.message ? String(p.message).slice(0, 301) : undefined;
-    background('_deliver', { ...p, channel: 'code', target: target(input, kind) });
+    const dest = target(input, kind);
+    background('_deliver', { ...p, channel: 'code', target: dest, source: 'hook', kind,
+      id: identity(input, dest), pid: input.window_pid || input.vscode_pid, subagent: !!input.agent_id });
   }
 }
 
@@ -291,7 +318,11 @@ function runMcp(agent) {
           return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } });
         }
         const a = (params && params.arguments) || {};
-        const r = await notify({ channel: 'chat', event: a.event, message: a.message, title: a.title, target: target(a, registered || client, process.env, true) });
+        const dest = target(a, registered || client, process.env, true);
+        const coding = ['Code', 'Code - Insiders', 'Cursor', 'Codex'].includes(dest.app);
+        const r = await notify({ channel: coding && broker.installed() ? 'code' : 'chat',
+          event: a.event, message: a.message, title: a.title, target: dest,
+          source: 'mcp', id: identity(a, dest) });
         const parts = [];
         if (r.sound !== null) parts.push(`sound: ${r.sound ? 'played' : 'fallback bell'}`);
         if (r.push) parts.push(`phone: ${r.push.ok ? 'sent' : 'failed (' + r.push.error + ')'}`);
@@ -525,4 +556,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { notify, buildBeepWav: require('./desktop').buildBeepWav, VERSION };
+module.exports = { loadConfig, privateAlert, notify, buildBeepWav: require('./desktop').buildBeepWav, VERSION };

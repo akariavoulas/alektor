@@ -54,6 +54,7 @@ internal sealed class Diagnostics : Form
     static string LabelFor(string state) => state switch {
         "identity" => "Missing package identity / Χωρίς ταυτότητα πακέτου",
         "Allowed" => "Allowed, idle / Άδεια, σε αδράνεια",
+        "receiving" => "Live event received / Ελήφθη ζωντανή ειδοποίηση",
         "listening" => "Listening / Ενεργή σύνδεση",
         "Denied" => "Denied / Άρνηση", "Unspecified" => "Pending / Εκκρεμεί",
         "running" => "Running / Εκτελείται", "approval" => "Input / Έγκριση ή απάντηση",

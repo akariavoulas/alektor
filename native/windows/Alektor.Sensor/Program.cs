@@ -1,3 +1,4 @@
+using Windows.ApplicationModel;
 using System.Text;
 using System.Text.Json;
 
@@ -5,6 +6,26 @@ namespace Alektor.Sensor;
 
 internal static class Program
 {
+    private static Profiles LoadProfiles()
+    {
+        var defaults = Profiles.Load();
+        try
+        {
+            var package = Package.Current;
+            if (package.Id.Name != "Alektor.Sensor" || package.SignatureKind == PackageSignatureKind.None ||
+                package.IsDevelopmentMode || !package.Status.VerifyIsOK()) return defaults;
+            // Accept only the protected, OS-verified MSIX location. Never load a
+            // profile from the writable external location or the working directory.
+            var path = package.InstalledLocation.Path;
+            if (!string.Equals(Path.GetFileName(path), package.Id.FullName, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(Directory.GetParent(path)?.Name, "WindowsApps", StringComparison.OrdinalIgnoreCase))
+                return defaults;
+            using var stream = File.OpenRead(Path.Combine(path, "profiles.json"));
+            return defaults.Update(stream);
+        }
+        catch { return defaults; }
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
@@ -31,7 +52,7 @@ internal static class Program
         if (args is not ["--watch"]) return;
         Console.SetOut(TextWriter.Synchronized(new StreamWriter(Console.OpenStandardOutput(),
             new UTF8Encoding(false)) { AutoFlush = true }));
-        var profiles = Profiles.Load();
+        var profiles = LoadProfiles();
         using var view = new Diagnostics(profiles);
         var context = new ApplicationContext();
         _ = view.Handle;

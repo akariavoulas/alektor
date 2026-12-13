@@ -8,7 +8,7 @@ internal sealed class Notifications(Profiles profiles, Action<string> status, Ac
 {
     private UserNotificationListener? listener;
     private volatile bool chat, code;
-    private volatile bool subscribed;
+    private volatile bool subscribed, received;
 
     internal static bool Identified
     {
@@ -38,8 +38,9 @@ internal sealed class Notifications(Profiles profiles, Action<string> status, Ac
                 if (enable) listener.NotificationChanged += OnChange;
                 else listener.NotificationChanged -= OnChange;
                 subscribed = enable;
+                received = false;
             }
-            status(subscribed ? "listening" : access.ToString());
+            status(subscribed ? (received ? "receiving" : "listening") : access.ToString());
         }
         catch { status("error"); }
     }
@@ -52,17 +53,17 @@ internal sealed class Notifications(Profiles profiles, Action<string> status, Ac
             if (sender.GetAccessStatus() != UserNotificationListenerAccessStatus.Allowed) return;
             var toast = sender.GetNotification(e.UserNotificationId);
             if (toast == null) return;
-            var app = profiles.FromToast(toast.AppInfo?.AppUserModelId);
+            var id = toast.AppInfo?.AppUserModelId;
+            if (id == "Alektor.Notify") return;
+            // Confirms a live callback even when an app has no supported profile.
+            // No app identity or text is retained for these unclassified callbacks.
+            received = true;
+            var app = profiles.FromToast(id);
             if (app == null || !(app.Channel == "chat" ? chat : code)) return;
             var binding = toast.Notification.Visual.GetBinding(KnownNotificationBindings.ToastGeneric);
             // Classify exact, localized status labels. Never serialize the binding or its text.
-            string state = "unclassified";
-            if (binding != null)
-                foreach (var item in binding.GetTextElements().Take(2))
-                {
-                    if (Profiles.Match(profiles.Waiting, item.Text)) { state = "approval"; break; }
-                    if (Profiles.Match(profiles.Complete, item.Text)) state = "done";
-                }
+            string state = binding == null ? "unclassified" :
+                Evidence.Toast(profiles, binding.GetTextElements().Select(item => item.Text));
             report(new(app.Id, state, "toast", Scope: toast.Id.ToString()));
         }
         catch { /* The sender may withdraw its toast before the callback runs. */ }

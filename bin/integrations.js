@@ -11,7 +11,7 @@ const { spawnSync } = require('node:child_process');
 const { home, claudeEvents, setEnabled } = require('./alerts.cjs');
 const user = os.homedir();
 const script = path.join(home, 'alektor.js');
-const assets = ['alektor.js', 'alerts.cjs', 'desktop.js', 'integrations.js', 'windows.ps1', 'sensor.js',
+const assets = ['alektor.js', 'alerts.cjs', 'desktop.js', 'integrations.js', 'windows.ps1', 'sensor.js', 'task-state.js', 'event-broker.js',
   'AlektorShortcut.cs', 'delivery.ps1', 'settings.js', 'discovery.js', 'connections.js', 'claude.js', 'claude.ps1', 'toast.ps1', 'notification.jxa'];
 const fwd = p => p.replace(/\\/g, '/');
 const mcpEntry = () => ({ command: fwd(process.execPath), args: [fwd(script), 'mcp'] });
@@ -397,7 +397,7 @@ function removeInstalledFiles() {
   const mac = path.join(user, 'Desktop', 'Alektor Uninstall.command');
   const uninstaller = path.join(home, 'uninstall.command');
   if (fs.existsSync(uninstaller) && read(mac) === read(uninstaller)) fs.unlinkSync(mac);
-  for (const file of [...assets, 'sensor-installed', 'uninstall.command', 'agents.json', 'installer-report.json']) fs.rmSync(path.join(home, file), { force: true });
+  for (const file of [...assets, 'sensor-installed', 'sensor-pipe', 'uninstall.command', 'agents.json', 'installer-report.json']) fs.rmSync(path.join(home, file), { force: true });
   if (process.execPath === path.join(home, 'node')) fs.unlinkSync(process.execPath);
 }
 

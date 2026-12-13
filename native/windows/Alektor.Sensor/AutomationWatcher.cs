@@ -42,6 +42,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         public Observation? Last;
         public long Next, Rescan;
         public int Dirty = 1, Aborted, Completed, Navigation;
+        public bool InvokeSubscribed;
         public void HandleStructureChangedEvent(IUIAutomationElement sender, StructureChangeType change, int[] ids)
             => Interlocked.Exchange(ref Dirty, 1);
         public void HandlePropertyChangedEvent(IUIAutomationElement sender, int id, object unused)
@@ -76,6 +77,8 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         if (api is IUIAutomation2 v2) { v2.ConnectionTimeout = 1500; v2.TransactionTimeout = 2000; }
         cache = api.CreateCacheRequest();
         foreach (var prop in new[] { Name, ControlType, Offscreen }) cache.AddProperty(prop);
+        var selection = api.CreateCacheRequest();
+        selection.AddProperty(ControlType);
         controls = api.CreateOrConditionFromArray([Type(Button), Type(Status)]);
         long discovery = 0;
         int previous = 0;
@@ -86,7 +89,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
             int mask = channels;
             if (mask != previous || (mask != 0 && now >= discovery))
             {
-                Discover(mask);
+                Discover(mask, selection);
                 previous = mask;
                 discovery = now + 2000;
             }
@@ -98,13 +101,13 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
                 catch { Lost(surface); }
                 surface.Next = now + 350;
                 surface.Rescan = now + (surface.Last?.State is "running" or "approval" ? 1200 :
-                    surface.Last?.State == "ready" ? 2200 : 6500);
+                    surface.Last?.State is "ready" or "complete" ? 2200 : 6500);
             }
             Thread.Sleep(mask == 0 ? 500 : 120);
         }
     }
 
-    private void Discover(int mask)
+    private void Discover(int mask, IUIAutomationCacheRequest selection)
     {
         var visible = new Dictionary<nint, int>();
         if (mask != 0) EnumWindows((hwnd, _) => {
@@ -119,7 +122,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
             watched.Remove(hwnd);
             Try(() => api.RemoveStructureChangedEventHandler(s.Root, s));
             Try(() => api.RemovePropertyChangedEventHandler(s.Root, s));
-            Try(() => api.RemoveAutomationEventHandler(Invoke, s.Root, s));
+            if (s.InvokeSubscribed) Try(() => api.RemoveAutomationEventHandler(Invoke, s.Root, s));
             Try(() => api.RemoveAutomationEventHandler(SelectionChanged, s.Root, s));
             if (api is IUIAutomation5 v5) Try(() => v5.RemoveNotificationEventHandler(s.Root, s));
         }
@@ -138,15 +141,25 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
                 watched.Add(hwnd, s);
                 Try(() => api.AddStructureChangedEventHandler(root, Subtree, null, s));
                 Try(() => api.AddPropertyChangedEventHandler(root, Subtree, null, s, [Enabled, Offscreen]));
-                Try(() => api.AddAutomationEventHandler(Invoke, root, Subtree, cache, s));
-                Try(() => api.AddAutomationEventHandler(SelectionChanged, root, Subtree, cache, s));
+                // No button-name subscription for unrelated browser tabs.
+                if (profile != null) SubscribeInvoke(s);
+                Try(() => api.AddAutomationEventHandler(SelectionChanged, root, Subtree, selection, s));
                 if (api is IUIAutomation5 v5) Try(() => v5.AddNotificationEventHandler(root, Subtree, null, s));
             });
         }
     }
 
     private static void Try(Action action) { try { action(); } catch (COMException) { }
-        catch (InvalidOperationException) { } catch (ArgumentException) { } catch (System.ComponentModel.Win32Exception) { } }
+        catch (UnauthorizedAccessException) { } catch (InvalidOperationException) { } catch (ArgumentException) { } catch (System.ComponentModel.Win32Exception) { } }
+
+    private void SubscribeInvoke(Surface s)
+    {
+        if (s.InvokeSubscribed) return;
+        Try(() => {
+            api.AddAutomationEventHandler(Invoke, s.Root, Subtree, cache, s);
+            s.InvokeSubscribed = true;
+        });
+    }
 
     private (App?, string?) Browser(IUIAutomationElement root)
     {
@@ -174,7 +187,14 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         var app = s.Profile;
         string? url = null;
         if (app == null) (app, url) = Browser(s.Root);
-        if (app == null) { Lost(s); return; }
+        if (app == null)
+        {
+            if (s.InvokeSubscribed) Try(() => api.RemoveAutomationEventHandler(Invoke, s.Root, s));
+            s.InvokeSubscribed = false;
+            Lost(s);
+            return;
+        }
+        SubscribeInvoke(s);
         var sel = s.Root.FindFirst(Descendants, api.CreateAndCondition(
             api.CreateOrCondition(Type(Tab), Type(ListItem)), api.CreatePropertyCondition(Selected, true)));
         string scope = sel == null ? "" : string.Join(".", sel.GetRuntimeId());
@@ -192,31 +212,16 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         if (Interlocked.Exchange(ref s.Navigation, 0) != 0 || s.Last?.Scope != scope || s.Last?.App != app.Id)
             Lost(s);
         var buttons = s.Root.FindAllBuildCache(Descendants, controls, cache);
-        bool stop = false, send = false, allow = false, deny = false, error = false, waiting = false, done = false;
         bool aborted = Interlocked.Exchange(ref s.Aborted, 0) != 0;
+        var evidence = new Evidence(profiles, app, aborted);
         var hint = Interlocked.Exchange(ref s.Completed, 0) != 0;
         for (int i = 0, count = Math.Min(buttons.Length, 512); i < count; ++i)
         {
             var b = buttons.GetElement(i);
             if (b.CachedIsOffscreen != 0) continue;
-            var name = b.CachedName;
-            if (b.CachedControlType == Button)
-            {
-                stop |= Profiles.Match(profiles.Stop, name);
-                send |= Profiles.Match(app.Send, name);
-                allow |= Profiles.Match(profiles.Allow, name);
-                deny |= Profiles.Match(profiles.Deny, name);
-            }
-            else
-            {
-                waiting |= Profiles.Match(profiles.Waiting, name);
-                done |= Profiles.Match(profiles.Complete, name);
-                aborted |= Profiles.Match(profiles.Cancelled, name);
-            }
-            error |= Profiles.Match(profiles.Failed, name);
+            evidence.Include(b.CachedControlType == Button, b.CachedName);
         }
-        string state = aborted ? "cancelled" : waiting || (allow && deny) ? "approval" :
-            stop ? "running" : error ? "failed" : done ? "complete" : send ? "ready" : "unknown";
+        var state = evidence.State;
         var obs = new Observation(app.Id, state, hint ? "uia5" : "uia", s.Pid, hwnd, scope, url, s.Process);
         if (obs != s.Last || state is "ready" or "complete" or "running") report(obs);
         s.Last = obs;

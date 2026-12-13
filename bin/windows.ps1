@@ -168,6 +168,7 @@ function Update-AlektorSensor {
     }
     if ($script:Line.IsCompleted -and !$script:Broker.HasExited) {
         $SensorState.Text = switch ($script:Line.Result) {
+            'receiving'   { 'Live event received / Ελήφθη ειδοποίηση' }
             'listening'   { 'Notifications active / Ειδοποιήσεις ενεργές' }
             'Allowed'     { 'Idle / Σε αδράνεια' }
             'Denied'      { 'UIA only — access denied / Άρνηση πρόσβασης' }

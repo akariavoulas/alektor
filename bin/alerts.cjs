@@ -11,6 +11,7 @@ const offFile = path.join(home, 'off');
 
 // Log controlled status codes, never an alert, link, topic or activation token.
 function logStep(step, id = '-') {
+  if (id === 'sensor') return;
   try {
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     const file = path.join(home, 'alektor.log');
@@ -283,7 +284,8 @@ function alertBody(cfg, p) {
   const priority = event === 'approval' ? 5 : 4;
   const tags = event === 'approval' ? ['warning', 'raising_hand'] : event === 'done' ? ['white_check_mark'] : ['bell'];
   const body = { topic: cfg.topic, title, message, priority, tags };
-  return withClick(body, webLink(p.target?.url) || p.target?.homeUrl);
+  const destination = p.phoneTarget || p.target;
+  return withClick(body, webLink(destination?.url) || destination?.homeUrl);
 }
 
 function withClick(body, destination) {

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Alektor.Sensor/Profiles.cs;../Alektor.Sensor/Evidence.cs" />
+    <EmbeddedResource Include="../Alektor.Sensor/profiles.json" LogicalName="Alektor.Sensor.profiles.json" />
+  </ItemGroup>
+</Project>

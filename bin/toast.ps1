@@ -48,6 +48,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class AlektorWindow {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(uint processId);
@@ -156,7 +157,25 @@ function Find-AlektorApp($Name) {
     }
 }
 
+function Get-AlektorSensorWindow($Target) {
+    if (!$Target.sensor -or !$Target.hwnd -or !$Target.pid) { return }
+    Initialize-AlektorWindow
+    $Handle = [IntPtr][long]$Target.hwnd
+    [uint32]$OwnerId = 0
+    [void][AlektorWindow]::GetWindowThreadProcessId($Handle, [ref]$OwnerId)
+    if (!$OwnerId -or $OwnerId -ne $Target.pid) { return }
+    $Owner = Get-Process -Id $OwnerId -ErrorAction SilentlyContinue
+    if (!$Owner -or $Owner.SessionId -ne $Session -or $Owner.ProcessName -ne $Target.process) { return }
+    if ($Owner.ProcessName -notin @('Claude','ChatGPT','Codex','Code','Code - Insiders','Cursor','chrome','msedge')) { return }
+    return $Handle
+}
+
 function Open-AlektorTarget($Target) {
+    if ($Target.sensor) {
+        $Exact = Get-AlektorSensorWindow $Target
+        if ($Exact) { [void](Set-AlektorForeground $Exact $Target.pid); return }
+        $Target.PSObject.Properties.Remove('pid')
+    }
     $Window = Find-AlektorWindow $Target
     $Editor = Test-AlektorEditor $Target.app
     if ($Window) {
@@ -392,7 +411,10 @@ if ($Action -eq 'Card') {
 # gone by the time the notification is clicked.
 try {
     $Window = Find-AlektorWindow $Data.target
-    if ($Window) {
+    if ($Data.target.sensor) {
+        $Exact = Get-AlektorSensorWindow $Data.target
+        if ($Exact -and (Test-AlektorForeground $Exact)) { $Seconds = 5 }
+    } elseif ($Window) {
         $Seconds = Get-AlektorTimeout $Data.target $Window
         $Data.target | Add-Member -Force NoteProperty foregroundSeconds $Seconds
         $Data.target | Add-Member -Force NoteProperty pid $Window.Id

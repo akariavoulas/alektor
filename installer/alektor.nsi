@@ -1,4 +1,12 @@
 Unicode true
+!include "x64.nsh"
+!macro AlektorPowerShell Arguments
+  ${If} ${RunningX64}
+    nsExec::Exec '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ${Arguments}'
+  ${Else}
+    nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ${Arguments}'
+  ${EndIf}
+!macroend
 Name "Alektor"
 VIProductVersion "2.6.0.0"
 VIAddVersionKey "ProductName" "Alektor"
@@ -29,17 +37,18 @@ Section
   SetOutPath "$PLUGINSDIR"
   File "alektor.tgz"
   File "Alektor.Sensor.exe"
+  File "sensor-version.txt"
   File /nonfatal "Alektor.Sensor.msix"
   File "qrcode.js"
   File "pair.js"
   File "windows.ps1"
-  nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\windows.ps1"'
+  !insertmacro AlektorPowerShell '"$PLUGINSDIR\windows.ps1"'
   Pop $0
   StrCmp $0 0 +2
   Abort
 SectionEnd
 Section "Uninstall"
-  nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$INSTDIR\windows.ps1" -Uninstall'
+  !insertmacro AlektorPowerShell '"$INSTDIR\windows.ps1" -Uninstall'
   Pop $0
   StrCmp $0 0 +2
   Abort

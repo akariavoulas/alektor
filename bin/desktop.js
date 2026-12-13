@@ -122,6 +122,10 @@ function saveActivation(target) {
     try { if (Date.now() - fs.statSync(file).mtimeMs > retention * 86400000) fs.unlinkSync(file); } catch {}
   }
   const id = crypto.randomBytes(16).toString('hex');
+  if (target.sensor) {
+    require('./event-broker').remember(id, target);
+    target = { app: target.app, sensor: true };
+  }
   fs.writeFileSync(path.join(pending, id), JSON.stringify(target), { mode: 0o600 });
   return 'alektor-open:' + id;
 }
@@ -137,6 +141,15 @@ async function activate(uri) {
     target = JSON.parse(fs.readFileSync(file, 'utf8'));
     fs.unlinkSync(file);
   } catch (e) { logStep('activation error ' + (e.code || e.name)); return; }
+  if (target.sensor) {
+    target.deliveryId = 'sensor';
+    const live = await require('./event-broker').request({ open: uri.split(':')[1] });
+    if (Number.isSafeInteger(live?.hwnd) && Number.isSafeInteger(live?.pid)) {
+      target.hwnd = live.hwnd;
+      target.pid = live.pid;
+      target.process = live.process;
+    }
+  }
   logStep('desktop activation', target.deliveryId);
   await focus(target);
 }

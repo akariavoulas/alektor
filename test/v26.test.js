@@ -1,0 +1,271 @@
+'use strict';
+const { test, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { PassThrough } = require('node:stream');
+const { EventEmitter, once } = require('node:events');
+const { execFileSync } = require('node:child_process');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'Alektor26-'));
+Object.assign(process.env, { HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir,
+  ALEKTOR_MODE: 'push', ALEKTOR_TOPIC: 'test-only', ALEKTOR_URL: '' });
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
+const { setEnabled, home, alertBody } = require('../bin/alerts.cjs');
+const { privateAlert, notify } = require('../bin/alektor');
+const { switchChannel, installSelf } = require('../bin/integrations');
+const { saveActivation } = require('../bin/desktop');
+const { Tasks, Correlation, observation, identity } = require('../bin/task-state');
+const { mask, supervise } = require('../bin/sensor');
+const { createBroker, listen, request } = require('../bin/event-broker');
+fs.mkdirSync(home, { recursive: true });
+const snap = (State, Window = 42, Scope = '1') => ({
+  App: 'Claude', Source: 'uia', State, Pid: 55, Process: 'Claude', Window, Scope,
+});
+function fixture() {
+  const calls = [], events = [];
+  let time = 0, enabled = 3;
+  const broker = createBroker({ now: () => time, switches: () => enabled, config: () => ({}),
+    deliver: item => calls.push(item), diagnostic: event => events.push(event) });
+  return { calls, events, broker, set(mask) { enabled = mask; broker.reset(mask); },
+    at(ms, state, ...args) { time = ms; return broker.observe(snap(state, ...args)); } };
+}
+
+test('idle, transient streaming pauses and a lone lost Stop are silent; a stable return to Send fires once', async () => {
+  const f = fixture();
+  for (const [at, state] of [[0, 'ready'], [10, 'running'], [400, 'unknown'], [900, 'ready'],
+    [2100, 'running'], [2500, 'ready'], [4000, 'ready']]) await f.at(at, state);
+  assert.equal(f.calls.length, 0);
+  await f.at(4500, 'ready');
+  await f.at(8500, 'ready');
+  assert.deepEqual(f.calls.map(x => x.event), ['done']);
+  assert.deepEqual(f.events, ['event Claude done uia']);
+});
+
+test('Cowork waiting, repeated snapshots, resumed task, second approval and explicit status', async () => {
+  const f = fixture();
+  for (const state of ['running', 'approval', 'approval', 'ready', 'running', 'approval', 'running']) {
+    await f.broker.observe({ ...snap(state), App: 'Cowork' });
+  }
+  await f.broker.observe({ ...snap('complete'), App: 'Cowork', Source: 'uia5' });
+  await f.at(2100, 'unknown', 87);
+  await f.broker.observe({ ...snap('complete'), App: 'Cowork' });
+  assert.deepEqual(f.calls.map(x => x.event), ['approval', 'approval', 'done']);
+});
+
+test('cancel, error, navigation, provider loss and stale snapshots do not finish a task', async () => {
+  for (const state of ['cancelled', 'failed', 'lost']) {
+    const f = fixture();
+    await f.at(0, 'running');
+    await f.at(700, 'ready');
+    await f.at(950, state);
+    await f.at(4000, 'ready');
+    await f.at(8000, 'ready');
+    assert.equal(f.calls.length, 0);
+  }
+  const f = fixture();
+  await f.at(0, 'running');
+  await f.at(500, 'ready', 42, 'other');
+  await f.at(3200, 'ready', 42, 'other');
+  await f.at(30000, 'ready');
+  await f.at(34000, 'ready');
+  assert.equal(f.calls.length, 0);
+});
+
+test('two simultaneous conversations and a fast second turn survive deduplication', async () => {
+  const f = fixture();
+  for (const [at, state] of [[1, 'running'], [500, 'ready'], [2500, 'ready']]) {
+    for (const window of [42, 43]) await f.at(at, state, window);
+  }
+  await f.at(2600, 'running');
+  await f.at(2800, 'ready');
+  await f.at(4900, 'ready');
+  assert.deepEqual(f.calls.map(x => x.target.hwnd), [42, 43, 42]);
+});
+
+test('only correlate compatible task identity, source and event, including subagents and toast IDs', () => {
+  const c = new Correlation();
+  const base = { app: 'Codex', event: 'done' };
+  const id = identity({ session_id: 'one' }, {});
+  assert.equal(id, identity({ 'thread-id': 'one' }, {}));
+  assert.equal(c.accept({ ...base, id, source: 'hook' }, 0), true);
+  assert.equal(c.accept({ ...base, id, source: 'mcp' }, 30), false);
+  assert.equal(c.accept({ ...base, source: 'toast', token: '4' }, 150), false);
+  assert.equal(c.accept({ ...base, source: 'toast', token: '4' }, 200), false);
+  assert.equal(c.accept({ ...base, source: 'uia5', surface: 'a', cycle: 1 }, 2100), false);
+  assert.equal(c.accept({ ...base, id, source: 'hook', event: 'approval' }, 2200), true);
+  assert.equal(c.accept({ ...base, id: identity({ session_id: 'two' }, {}), source: 'mcp' }, 2500), true);
+  assert.equal(c.accept({ ...base, source: 'toast', token: '8' }, 3100, 2), true);
+  assert.equal(c.accept({ ...base, source: 'hook', subagent: true }, 3400), true);
+  assert.equal(c.accept({ ...base, source: 'toast', token: '4' }, 10000), true);
+});
+
+test('OFF resets incomplete turns, filters a queued toast, and preserves independent channels', async () => {
+  const f = fixture();
+  await f.at(0, 'running');
+  const pending = f.broker.observe({ App: 'Claude', Source: 'toast', State: 'done', Scope: '32' });
+  f.set(2);
+  await pending;
+  await f.at(100, 'approval');
+  await f.broker.observe({ ...snap('approval'), Process: 'Code', App: 'VS Code' });
+  f.set(3);
+  await f.at(200, 'ready');
+  await f.at(2300, 'ready');
+  assert.deepEqual(f.calls.map(x => x.app), ['VS Code']);
+  f.set(0);
+  await f.broker.observe({ ...snap('approval'), App: 'Cursor', Process: 'Cursor' });
+  assert.equal(f.calls.length, 1);
+});
+
+test('minimum duration, UIA5 hints and malformed or untrusted events', () => {
+  const tasks = new Tasks();
+  for (const [at, state] of [[0, 'running'], [500, 'ready'], [2700, 'ready']])
+    assert.equal(tasks.update(observation({ ...snap(state), Source: 'uia5' }), at, 4), undefined);
+  for (const bad of [{ App: 'Alektor.Notify' }, { Source: 'other' }, { State: 'done' },
+    { Scope: 'private message' }, { Window: 0 }, { Process: 'Other' }, { Process: 112 }])
+    assert.equal(observation({ ...snap('running'), ...bad }), undefined);
+  assert.equal(observation({ App: 'Alektor.Notify', Source: 'toast', Scope: '34', State: 'done' }), undefined);
+  const event = observation({ ...snap('approval'), Body: 'private', Url: 'https://claude.ai.evil/chat/1', Text: 'private' });
+  assert.doesNotMatch(JSON.stringify(event), /private|evil/);
+});
+
+test('permission denial and revocation keep UIA available; watchdog restarts a failed helper', () => {
+  let time = 0, enabled = 3;
+  const children = [], events = [], statuses = [];
+  const s = supervise({ now: () => time, switches: () => enabled, observe: item => events.push(item),
+    reset() {}, status: value => statuses.push(value),
+    launch() {
+      const c = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(),
+        kill() { this.emit('close'); } });
+      children.push(c);
+      return c;
+    } });
+  s.tick();
+  const c = children[0];
+  assert.equal(c.stdin.read().toString(), '3\n');
+  for (const Status of ['Denied', 'listening', 'Denied']) {
+    c.stdout.write(JSON.stringify({ Status }) + '\n');
+    c.stdout.write(JSON.stringify(snap('approval')) + '\n');
+  }
+  assert.equal(events.length, 3);
+  enabled = 0;
+  s.tick();
+  c.stdout.write(JSON.stringify(snap('approval')) + '\n');
+  assert.equal(events.length, 3);
+  time = 36000;
+  s.tick();
+  assert.deepEqual(statuses, ['Denied', 'listening', 'Denied', 'offline']);
+  time += 1100;
+  s.tick();
+  assert.equal(children.length, 2);
+  assert.equal(children[1].stdin.read().toString(), '0\n');
+  s.close();
+});
+
+test('live broker exchange claims one private activation and deduplicates hook and MCP', async t => {
+  const socket = process.platform === 'win32' ? '\\\\.\\pipe\\AlektorTest-' + process.pid :
+    path.join(os.tmpdir(), 'a26-' + process.pid + '.sock');
+  const f = fixture();
+  const server = listen(f.broker.decide, socket);
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const event = { app: 'Claude', event: 'done', id: identity({ conversation_id: 'one' }, {}) };
+  assert.equal(await request({ ...event, source: 'hook' }, socket), true);
+  assert.equal(await request({ ...event, source: 'mcp' }, socket), false);
+  const target = { ...observation(snap('running')).target, url: 'https://claude.ai/chat/private', windowTitle: 'private' };
+  const open = saveActivation(target).slice('alektor-open:'.length);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, 'open', open))), { app: 'Claude', sensor: true });
+  assert.deepEqual(await request({ open }, socket), { pid: 55, hwnd: 42, process: 'Claude' });
+  assert.equal(await request({ open }, socket), null);
+});
+
+test('exact links require explicit opt-in and official routes, even if a hook or MCP wins', () => {
+  for (const [app, base, url] of [['Claude', 'claude://', 'https://claude.ai/chat/private'],
+    ['ChatGPT', 'https://chatgpt.com/', 'https://chatgpt.com/c/private']]) {
+    const p = { app, channel: 'chat', target: { app, url }, message: 'secret', title: 'secret', event: 'done' };
+    const body = alertBody({}, privateAlert({}, p));
+    assert.equal(body.click, base);
+    assert.doesNotMatch(JSON.stringify(body), /private|secret/);
+    const cfg = { exactPhoneLinks: true };
+    assert.equal(alertBody(cfg, privateAlert(cfg, p)).click, url);
+    p.target.url += '?token=secret';
+    assert.equal(alertBody(cfg, privateAlert(cfg, p)).click, base);
+  }
+});
+
+test('full sensor push path sends only safe labels and app home, without emitting a sensor delivery log', async t => {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    calls.push({ headers: req.headers, body: JSON.parse(data) });
+    res.end('{}');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); delete process.env.ALEKTOR_SERVER; });
+  process.env.ALEKTOR_SERVER = 'http://127.0.0.1:' + server.address().port;
+  const result = await notify({ sensor: true, source: 'uia', app: 'Claude', channel: 'chat', event: 'done',
+    target: { app: 'Claude', url: 'https://claude.ai/chat/private' }, title: 'private', message: 'private' }, true);
+  assert.equal(result.push.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].headers['x-click'], 'claude://');
+  assert.equal(calls[0].body.message, 'Claude');
+  assert.doesNotMatch(JSON.stringify(calls), /private/);
+  assert.equal(fs.existsSync(path.join(home, 'alektor.log')), false);
+});
+
+test('installed switches never manage MCP or restart Claude and upgrades retain both mute files', () => {
+  fs.writeFileSync(path.join(home, 'sensor-installed'), '');
+  const host = { running() { throw Error('switch tried to restart Claude'); } };
+  setEnabled(true);
+  for (const [channel, expected] of [['chat', 2], ['code', 0]]) {
+    switchChannel(false, channel, 'win32', host);
+    assert.equal(mask(), expected);
+  }
+  installSelf();
+  assert.equal(mask(), 0);
+  switchChannel(true, 'chat', 'win32', host);
+  assert.equal(mask(), 1);
+  setEnabled(true);
+  assert.equal(mask(), 3);
+});
+
+test('PowerShell install, unsigned fallback, upgrade and removal with mocked Windows deployment', {
+  skip: process.platform !== 'win32' && !process.env.ALEKTOR_TEST_PWSH,
+}, () => {
+  const exe = process.env.ALEKTOR_TEST_PWSH || 'powershell.exe';
+  const output = execFileSync(exe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.join(__dirname, 'sensor.ps1')], { encoding: 'utf8' });
+  assert.match(output, /deployment checks passed/);
+});
+
+test('toast-only completion reuses a single desktop window, never guesses between two windows', async () => {
+  const toast = { App: 'Claude', Source: 'toast', State: 'done' };
+  const f = fixture();
+  await f.at(0, 'running', 46);
+  await f.broker.observe({ ...toast, Scope: '21' });
+  assert.equal(f.calls[0].target.hwnd, 46);
+  await f.at(50, 'running', 47);
+  await f.broker.observe({ ...toast, Scope: '22' });
+  assert.equal(f.calls[1].target.hwnd, undefined);
+});
+
+test('a waiting task needs a fresh running signal or explicit completion, never a disappearing prompt', async () => {
+  const f = fixture();
+  for (const [at, state] of [[0, 'running'], [400, 'approval'], [900, 'ready'], [4200, 'ready']])
+    await f.at(at, state);
+  assert.deepEqual(f.calls.map(x => x.event), ['approval']);
+  await f.at(4700, 'complete');
+  await f.at(6800, 'complete');
+  assert.deepEqual(f.calls.map(x => x.event), ['approval', 'done']);
+});
+
+test('sensor installation keeps the Claude Code phone route distinct from the host editor', () => {
+  const payload = { source: 'hook', event: 'done', kind: 'claude', channel: 'code',
+    target: { app: 'Code', url: 'https://claude.ai/code/session_abc' } };
+  assert.equal(alertBody({}, privateAlert({}, payload)).click, 'claude://code');
+  const cfg = { exactPhoneLinks: true };
+  assert.equal(alertBody(cfg, privateAlert(cfg, payload)).click, 'claude://code/session_abc');
+});
