@@ -1,4 +1,4 @@
-param([ValidateSet('Install','Remove','Tray','on','off','Open')]$Action, [string]$Node, [ValidateSet('chat','code')]$Channel, [string]$Uri)
+﻿param([ValidateSet('Install','Remove','Tray','on','off','Open')]$Action, [string]$Node, [ValidateSet('chat','code')]$Channel, [string]$Uri)
 $ErrorActionPreference = 'Stop'
 $Root = Join-Path $env:USERPROFILE '.alektor'
 $Cli = Join-Path $Root 'alektor.js'
@@ -144,6 +144,47 @@ function Switch-AlektorChannel($Scope) {
 }
 $ChatItem.Add_Click({ Switch-AlektorChannel 'chat' })
 $CodeItem.Add_Click({ Switch-AlektorChannel 'code' })
+$SensorItem = $Tray.ContextMenuStrip.Items.Add('Sensor Diagnostics / Έλεγχος αισθητήρα')
+$SensorState = $Tray.ContextMenuStrip.Items.Add('Sensor / Αισθητήρας — ...')
+$SensorState.Enabled = $false
+$script:Broker = $null
+$script:RestartAt = [DateTime]::MinValue
+function Update-AlektorSensor {
+    if (!$script:Broker -or $script:Broker.HasExited) {
+        $SensorState.Text = 'Sensor offline / Εκτός σύνδεσης'
+        if ([DateTime]::UtcNow -lt $script:RestartAt) { return }
+        $script:RestartAt = [DateTime]::UtcNow.AddSeconds(5)
+        if (!(Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\Alektor\Alektor.Sensor.exe'))) { return }
+        if ($script:Broker) { $script:Broker.Dispose() }
+        $Info = New-Object Diagnostics.ProcessStartInfo
+        $Info.FileName = $Node
+        $Info.Arguments = '"' + (Join-Path $Root 'sensor.js') + '"'
+        $Info.UseShellExecute = $false
+        $Info.RedirectStandardInput = $true
+        $Info.RedirectStandardOutput = $true
+        $Info.CreateNoWindow = $true
+        $script:Broker = [Diagnostics.Process]::Start($Info)
+        $script:Line = $script:Broker.StandardOutput.ReadLineAsync()
+    }
+    if ($script:Line.IsCompleted -and !$script:Broker.HasExited) {
+        $SensorState.Text = switch ($script:Line.Result) {
+            'listening'   { 'Notifications active / Ειδοποιήσεις ενεργές' }
+            'Allowed'     { 'Idle / Σε αδράνεια' }
+            'Denied'      { 'UIA only — access denied / Άρνηση πρόσβασης' }
+            'identity'    { 'UIA only — no identity / Χωρίς ταυτότητα' }
+            'Unspecified' { 'UIA only — pending / Αναμονή άδειας' }
+            'error'       { 'UIA only — listener error / Σφάλμα ειδοποιήσεων' }
+            default       { 'Sensor offline / Εκτός σύνδεσης' }
+        }
+        $script:Line = $script:Broker.StandardOutput.ReadLineAsync()
+    }
+}
+$SensorItem.Add_Click({
+    try {
+        Update-AlektorSensor
+        if ($script:Broker -and !$script:Broker.HasExited) { $script:Broker.StandardInput.WriteLine('show') }
+    } catch { $SensorState.Text = 'Sensor offline / Εκτός σύνδεσης' }
+})
 $Tray.ContextMenuStrip.Items.Add('Repair Claude Chat').Add_Click({
     & $Node $Cli setup chat | Out-Null
 })
@@ -166,6 +207,7 @@ $Timer.Interval = 1000
 $Timer.Add_Tick({
     if (-not (Test-Path (Join-Path $Root 'desktop-installed'))) { [Windows.Forms.Application]::Exit(); return }
     Start-AlektorCheck
+    try { Update-AlektorSensor } catch { $SensorState.Text = 'Sensor offline / Εκτός σύνδεσης' }
     Update-AlektorTray
 })
 Update-AlektorTray
@@ -173,6 +215,13 @@ $Tray.Visible = $true
 $Timer.Start()
 try { [Windows.Forms.Application]::Run() }
 finally {
+    if ($script:Broker) {
+        try {
+            $script:Broker.StandardInput.Close()
+            [void]$script:Broker.WaitForExit(3000)
+        } catch {}
+        $script:Broker.Dispose()
+    }
     $Timer.Dispose()
     $Tray.Dispose()
     $Green.Dispose()

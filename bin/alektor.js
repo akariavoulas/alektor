@@ -21,7 +21,7 @@ const { registeredName, observe, summary } = require('./connections');
 const { removeInstalledFiles, installSelf, setup, switchChannel, claudeDiagnostics, mcpEntry, detectAgents, projectHooks, uninstall } = require('./integrations');
 const { playSound, desktopPopup, desktopInstall, activate } = require('./desktop');
 const crypto = require('node:crypto');
-const VERSION = '2.5.1';
+const VERSION = '2.6.0';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 
 // ---------------------------------------------------------------- config
@@ -398,6 +398,7 @@ async function main() {
       const cfg = ensureConfig();
       const script = installSelf();
       console.log(`✔ alektor installed at ${script}`);
+      if (flags.sensor && flags.installer) fs.writeFileSync(path.join(HOME_DIR, 'sensor-installed'), '');
       setup(target, process.platform, { automatic: !!flags.installer });
       if (target === 'chat' || flags.installer) return;
       console.log('Other agents with MCP can use this configuration:');

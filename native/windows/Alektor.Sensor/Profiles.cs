@@ -1,0 +1,36 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Alektor.Sensor;
+
+internal sealed record App(string Id, string Channel, string[] Processes, string[] Send, string[] Toasts);
+
+internal sealed record Profiles(App[] Apps, string[] Stop, string[] Allow, string[] Deny,
+    string[] Failed, string[] Cancelled, string[] Waiting, string[] Complete)
+{
+    // Embedded in the Authenticode-covered executable. No loose or downloaded selectors.
+    public static Profiles Load()
+    {
+        using var stream = typeof(Profiles).Assembly.GetManifestResourceStream("Alektor.Sensor.profiles.json")!;
+        var p = JsonSerializer.Deserialize<Profiles>(stream, new JsonSerializerOptions {
+            UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+            RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true
+        }) ?? throw new InvalidDataException();
+        string[] ids = ["Claude", "Cowork", "ChatGPT", "Codex", "Cursor", "VS Code"];
+        if (!ids.SequenceEqual(p.Apps.Select(a => a.Id)) ||
+            p.Apps.Any(a => a.Channel != (ids.Take(3).Contains(a.Id) ? "chat" : "code") || a.Send.Length == 0))
+            throw new InvalidDataException();
+        string[][] labels = [p.Stop, p.Allow, p.Deny, p.Failed, p.Cancelled, p.Waiting, p.Complete];
+        if (labels.Any(l => l.Length == 0) || labels.Concat(p.Apps.SelectMany(a =>
+            new[] { a.Send, a.Processes, a.Toasts })).Any(l => l.Length > 64 ||
+                l.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 128 || s.Any(char.IsControl))))
+            throw new InvalidDataException();
+        return p;
+    }
+
+    public static bool Match(string[] labels, string? value) => value is { Length: <= 160 }
+        && labels.Contains(value.Trim().TrimEnd('.', '!', '…'), StringComparer.OrdinalIgnoreCase);
+
+    public App? FromToast(string? id) => string.IsNullOrEmpty(id) || id == "Alektor.Notify" ? null :
+        Apps.FirstOrDefault(a => a.Toasts.Contains(id, StringComparer.OrdinalIgnoreCase));
+}

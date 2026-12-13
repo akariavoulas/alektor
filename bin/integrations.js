@@ -11,7 +11,7 @@ const { spawnSync } = require('node:child_process');
 const { home, claudeEvents, setEnabled } = require('./alerts.cjs');
 const user = os.homedir();
 const script = path.join(home, 'alektor.js');
-const assets = ['alektor.js', 'alerts.cjs', 'desktop.js', 'integrations.js', 'windows.ps1',
+const assets = ['alektor.js', 'alerts.cjs', 'desktop.js', 'integrations.js', 'windows.ps1', 'sensor.js',
   'AlektorShortcut.cs', 'delivery.ps1', 'settings.js', 'discovery.js', 'connections.js', 'claude.js', 'claude.ps1', 'toast.ps1', 'notification.jxa'];
 const fwd = p => p.replace(/\\/g, '/');
 const mcpEntry = () => ({ command: fwd(process.execPath), args: [fwd(script), 'mcp'] });
@@ -191,6 +191,8 @@ function updateDesktop(platform, enabled, { host = controller, silent = false, r
 
 const enabled = channel => !['off', 'off-' + channel].some(f => fs.existsSync(path.join(home, f)));
 function switchChannel(enabled, channel, platform = process.platform, host = controller) {
+  // Sensor installations keep MCP registered independently of the two mute flags.
+  if (fs.existsSync(path.join(home, 'sensor-installed'))) return setEnabled(enabled, channel);
   if ((!channel || channel === 'chat') && discover(platform).hasDesktop) {
     if (enabled && !fs.existsSync(script)) installSelf();
     try {
@@ -271,7 +273,11 @@ function setup(target, platform = process.platform, options = {}) {
       && (hasDesktop || (!automatic && ['win32', 'darwin'].includes(platform)))) {
     const row = { name: desktop, id: 'desktop', state: chat ? 'ready' : 'off' };
     step(desktop + ' MCP', row, () => {
-      const { files, result } = updateDesktop(platform, chat, { silent, host, repair: target === 'chat', upgrade: automatic && !silent });
+      const sensor = fs.existsSync(path.join(home, 'sensor-installed'));
+      if (sensor && !chat) return 'muted';
+      const { files, result } = updateDesktop(platform, chat, {
+        silent: silent || (sensor && automatic), host, repair: target === 'chat', upgrade: automatic && !silent && !sensor,
+      });
       row.file = files[0];
       if (result === 'pending') row.state = 'pending';
       if (result === 'retried') row.retried = true;
@@ -391,7 +397,7 @@ function removeInstalledFiles() {
   const mac = path.join(user, 'Desktop', 'Alektor Uninstall.command');
   const uninstaller = path.join(home, 'uninstall.command');
   if (fs.existsSync(uninstaller) && read(mac) === read(uninstaller)) fs.unlinkSync(mac);
-  for (const file of [...assets, 'uninstall.command', 'agents.json', 'installer-report.json']) fs.rmSync(path.join(home, file), { force: true });
+  for (const file of [...assets, 'sensor-installed', 'uninstall.command', 'agents.json', 'installer-report.json']) fs.rmSync(path.join(home, file), { force: true });
   if (process.execPath === path.join(home, 'node')) fs.unlinkSync(process.execPath);
 }
 
