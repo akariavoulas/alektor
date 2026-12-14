@@ -1,4 +1,4 @@
-# Only step names, exception types and codes. Never log notification text,
+﻿# Only step names, exception types and codes. Never log notification text,
 # URLs, command arguments, configuration contents or the activation token.
 function Write-AlektorLog([string]$Step, $Failure) {
     if ($env:ALEKTOR_DELIVERY_ID -eq 'sensor') { return }

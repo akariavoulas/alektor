@@ -34,8 +34,8 @@ try {
     run('zip', '-qr', 'Alektor-macOS.zip', app);
     fs.copyFileSync(path.join(stage, 'Alektor-macOS.zip'), path.join(dist, 'Alektor-macOS.zip'));
   }
-  // Windows PowerShell 5.1 needs a BOM to read the Greek strings.
-  fs.writeFileSync(path.join(stage, 'windows.ps1'), '\uFEFF' + read('windows.ps1'));
+  // Preserve the single UTF-8 BOM required by Windows PowerShell 5.1.
+  fs.copyFileSync(path.join(__dirname, 'windows.ps1'), path.join(stage, 'windows.ps1'));
   for (const script of ['tray.ps1', 'delivery.ps1']) {
     fs.copyFileSync(path.join(root, 'bin', script), path.join(stage, script));
   }

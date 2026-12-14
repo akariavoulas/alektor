@@ -1,4 +1,4 @@
-param([string]$Bin)
+﻿param([string]$Bin)
 $ErrorActionPreference = 'Stop'
 $Tokens = $null
 $Errors = $null

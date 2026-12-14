@@ -1,4 +1,4 @@
-# Exercise the actual tray functions with UI stand-ins on PowerShell Core or Windows.
+﻿# Exercise the actual tray functions with UI stand-ins on PowerShell Core or Windows.
 param([string]$Node, [string]$Cli)
 $ErrorActionPreference = 'Stop'
 $Root = Join-Path $env:USERPROFILE '.alektor'

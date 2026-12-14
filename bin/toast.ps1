@@ -1,4 +1,4 @@
-param([ValidateSet('Show','Focus','Card')]$Action)
+﻿param([ValidateSet('Show','Focus','Card')]$Action)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'delivery.ps1')
 trap {

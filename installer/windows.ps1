@@ -1,4 +1,4 @@
-param([switch]$Uninstall)
+﻿param([switch]$Uninstall)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 function Show-AlektorMessage([string]$Text) {
@@ -82,8 +82,9 @@ try {
     Stop-AlektorTray
     & npm.cmd install --global --offline --ignore-scripts --no-audit --no-fund (Join-Path $PSScriptRoot 'alektor.tgz')
     if ($LASTEXITCODE) { throw 'npm install failed.' }
-    $Cli = Join-Path (& npm.cmd root --global) 'alektor\bin\alektor.js'
+    # npm writes UTF-8. Decode its output before using the per-user path.
     [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+    $Cli = Join-Path (& npm.cmd root --global) 'alektor\bin\alektor.js'
     & node.exe $Cli setup --installer --sensor
     if ($LASTEXITCODE) { throw 'Αποτυχία εγκατάστασης του Alektor.' }
     Install-AlektorSensor

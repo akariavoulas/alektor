@@ -304,8 +304,14 @@ test('PowerShell starts and recovers a real broker, reports missing helper, hand
 }, () => {
   const profile = path.join(dir, 'Test [profile] Δ');
   const root = path.join(profile, '.alektor');
-  const bin = path.resolve(__dirname, '../bin');
-  fs.cpSync(bin, root, { recursive: true });
+  const env = { ...process.env, USERPROFILE: profile, HOME: profile, LOCALAPPDATA: profile };
+  // Recursive fs.cpSync can corrupt Δ in the destination on Windows Node 22.
+  // Exercise the real per-user install without registering hooks or launching apps.
+  fs.mkdirSync(profile, { recursive: true });
+  execFileSync(process.execPath, [path.resolve(__dirname, '../bin/alektor.js'), 'init'], { env, timeout: 10000 });
+  for (const asset of require('../bin/integrations').assets) {
+    assert.ok(fs.statSync(path.join(root, asset)).isFile(), asset);
+  }
   for (const name of ['desktop-installed', 'sensor-installed']) fs.writeFileSync(path.join(root, name), '');
   // Exercise both directions of the real stream protocol on a host without WinForms.
   fs.writeFileSync(path.join(root, 'test-broker.js'), `
@@ -324,8 +330,8 @@ test('PowerShell starts and recovers a real broker, reports missing helper, hand
   });
   `);
   const output = execFileSync(process.env.ALEKTOR_TEST_PWSH || 'powershell.exe', ['-NoProfile', '-NonInteractive',
-    '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'sensor-tray.ps1'), process.execPath, bin],
-  { timeout: 35000, encoding: 'utf8', env: { ...process.env, USERPROFILE: profile, HOME: profile, LOCALAPPDATA: profile } });
+    '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'sensor-tray.ps1'), process.execPath, root],
+  { timeout: 35000, encoding: 'utf8', env });
   assert.match(output, /tray supervision passed/);
 });
 

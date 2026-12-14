@@ -1,4 +1,4 @@
-# Extract just the deployment functions. No install or Windows settings change.
+﻿# Extract just the deployment functions. No install or Windows settings change.
 $ErrorActionPreference = 'Stop'
 $File = Join-Path (Split-Path $PSScriptRoot) 'installer/windows.ps1'
 $Errors = $null

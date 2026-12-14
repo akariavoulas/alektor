@@ -1,4 +1,4 @@
-param([string]$Bin)
+﻿param([string]$Bin)
 $ErrorActionPreference = 'Stop'
 $Root = Join-Path $env:USERPROFILE '.alektor'
 New-Item $Root -ItemType Directory -Force | Out-Null
@@ -110,10 +110,10 @@ if (Confirm-AlektorBanner @{VisibleOn=5}) { throw 'History is not proof of visib
 if ($script:Checks -ne 4) { throw 'Visibility attempts missing' }
 $script:Checks = 0
 if ((Confirm-AlektorBanner @{VisibleOn=2}) -cne 'banner-visible') { throw 'Delayed banner missed' }
-Remove-Item $env:ALEKTOR_TARGET_FILE
+Remove-Item -LiteralPath $env:ALEKTOR_TARGET_FILE
 if (Confirm-AlektorBanner @{VisibleOn=3}) { throw 'Already activated' }
 try { throw 'private-conversation' } catch { Write-AlektorLog 'test failure' $_ }
-$Log = Get-Content -Raw (Join-Path $Root 'alektor.log')
+$Log = Get-Content -Raw -LiteralPath (Join-Path $Root 'alektor.log')
 foreach ($Expected in 'System.AppUserModel.ID Alektor.Notify verified','toast text not confirmed','toast text visible','[123456789a] test failure error=','HRESULT=0x') {
     if (!$Log.Contains($Expected)) { throw "Missing diagnostic $Expected" }
 }

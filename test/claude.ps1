@@ -1,4 +1,4 @@
-# Exercise the real process filters and MSIX restart code without a live user session.
+﻿# Exercise the real process filters and MSIX restart code without a live user session.
 $ErrorActionPreference = 'Stop'
 $Root = Join-Path (Split-Path $PSScriptRoot) 'bin'
 $Controller = Join-Path $Root 'claude.ps1'
@@ -31,7 +31,7 @@ function Start-Process($FilePath, $ArgumentList) {
     $script:Starts++
 }
 # Mock the native windows, ownership calls and user approval only.
-$Source = Get-Content $Controller -Raw
+$Source = Get-Content -LiteralPath $Controller -Raw
 $Source = $Source -replace '(?s)function Show-ClaudeDialog.*?\r?\n}', 'function Show-ClaudeDialog { return $script:Decision }'
 $Source = $Source -replace '(?s)function Request-ClaudeQuit.*?function Test-ClaudeOwner', 'function Request-ClaudeQuit($Processes) {
     if ($Processes.Count -ne 1 -or $Processes[0].Path -ne $script:App.Path) { throw "Wrong process for WM_CLOSE" }

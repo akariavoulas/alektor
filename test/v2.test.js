@@ -1,5 +1,5 @@
 'use strict';
-const { workerEnv, drainWorkers, removeHome, closeServer } = require('./workers.cjs');
+const { preload, workerEnv, drainWorkers, removeHome, closeServer } = require('./workers.cjs');
 
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -219,14 +219,15 @@ test('project-hooks merges idempotently and works standalone in a cloud checkout
   assert.match(hooks.Notification[0].hooks[0].command, /CLAUDE_PROJECT_DIR/);
   assert.ok(![read(settings), read(helper)].some(s => s.includes('private-test-topic') || s.includes(tmp)));
   const input = { hook_event_name: 'Stop' };
-  const mock = join('mock.cjs');
+  const mock = join('MAESTR~1', 'Test [profile] Δ', 'mock.cjs');
+  mkdir(path.dirname(mock));
   const log = join('cloud-post');
   fs.writeFileSync(mock, `global.fetch = async (server, options) => {
     require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify({server, ...options}) + '\\n');
     return { status: 200 };
   };`);
   const options = { ALEKTOR_SERVER: 'https://notify.example/path/', HTTPS_PROXY: '', https_proxy: '',
-    NODE_OPTIONS: '--require="' + mock + '"', CLAUDE_CODE_REMOTE_SESSION_ID: 'cse_123', ALEKTOR_MODE: 'both' };
+    NODE_OPTIONS: preload(mock), CLAUDE_CODE_REMOTE_SESSION_ID: 'cse_123', ALEKTOR_MODE: 'both' };
   await ok([], input, options, helper);
   assert.ok(!fs.existsSync(log), 'local checkout does not duplicate user hooks');
   options.CLAUDE_CODE_REMOTE = 'true';
@@ -392,13 +393,35 @@ test('version, tray, toast, JXA and installer entry points', () => {
   const setup = read(path.join(root, 'installer/windows.ps1'));
   assert.match(setup, /winget.exe install .*--silent/);
   assert.match(setup, /uninstall --purge/);
-  if (process.platform === 'win32') {
-    execFileSync('powershell.exe', ['-NoProfile', '-Command', `Get-ChildItem bin/*.ps1,installer/*.ps1 | ForEach-Object {
-      $tokens=$null; $errors=$null
-      [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors)
-      if ($errors) { $errors; exit 1 }
-    }`], { cwd: root });
+});
+
+const psDirs = ['bin', 'installer', 'test'];
+const scripts = psDirs.flatMap(dir => fs.readdirSync(path.join(root, dir))
+  .filter(name => /\.ps1$/i.test(name)).map(name => path.join(dir, name)));
+test('PowerShell sources have exactly one UTF-8 BOM, including the unpacked installer', () => {
+  const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  assert.ok(scripts.includes(path.join('installer', 'windows.ps1')));
+  for (const script of scripts) {
+    const source = decode.decode(fs.readFileSync(path.join(root, script)));
+    assert.match(source, /^\uFEFF(?!\uFEFF)/, script);
   }
+});
+
+// Always use the actual inbox Windows PowerShell parser on Windows, even
+// when PowerShell 7 is also installed. Other hosts can exercise the same files.
+const parser = process.platform === 'win32' ? 'powershell.exe' : process.env.ALEKTOR_TEST_PWSH;
+test('PowerShell sources parse from disk with Windows PowerShell 5.1 on Windows', { skip: !parser }, () => {
+  execFileSync(parser, ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    if ($env:OS -eq 'Windows_NT' -and $PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Expected Windows PowerShell 5.1' }
+    $files = @(Get-ChildItem -LiteralPath bin,installer,test -Filter '*.ps1' -File)
+    if ($files.Count -ne ${scripts.length}) { throw 'Incomplete PowerShell file list' }
+    foreach ($file in $files) {
+      $tokens = $errors = $null
+      [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
+      if ($errors) { throw ($file.Name + ' ' + $errors[0].ToString()) }
+    }
+  `], { cwd: root, timeout: 20000 });
 });
 
 test('doctor finds a first-run agent on PATH and setup can register it', { skip: !linux }, async () => {

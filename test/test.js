@@ -137,16 +137,20 @@ async function mcpSession(messages) {
   await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Stop', session_id: 's1' }));
   assert.strictEqual(received.length, 1, 'quick task alerts too');
   const sf = path.join(home, '.alektor', 'sessions', 's1.json');
-  const start = Date.now() - 125000;
-  fs.writeFileSync(sf, JSON.stringify({ start }));
-  await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Stop', session_id: 's1' }));
-  // The CLI can take over 500 ms to start on a loaded machine.
-  const elapsed = /took 2m (\d+)s/.exec(received[1].message);
-  assert.ok(elapsed && Number(elapsed[1]) >= 5 && 120 + Number(elapsed[1]) <= Math.round((Date.now() - start) / 1000), received[1].message);
+  // Exercise both translations regardless of the default chosen by setup.
+  for (const [language, pattern] of [['en', /took 2m (\d+)s/], ['el', /διάρκεια 2m (\d+)s/]]) {
+    const start = Date.now() - 125000;
+    fs.writeFileSync(sf, JSON.stringify({ start }));
+    await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Stop', session_id: 's1' }), { ALEKTOR_LANG: language });
+    // The CLI can take over 500 ms to start on a loaded machine.
+    const { message } = received.at(-1);
+    const elapsed = pattern.exec(message);
+    assert.ok(elapsed && Number(elapsed[1]) >= 5 && 120 + Number(elapsed[1]) <= Math.round((Date.now() - start) / 1000), message);
+  }
   // optional quiet threshold still works
   await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's2' }));
   await run(['hook', 'claude'], JSON.stringify({ hook_event_name: 'Stop', session_id: 's2' }), { ALEKTOR_MIN_SECONDS: '60' });
-  assert.strictEqual(received.length, 2);
+  assert.strictEqual(received.length, 3);
   console.log('✔ Claude task end → alert every time (with duration); optional minSeconds works');
 
   // 5b. Codex PermissionRequest hook → urgent alert with the command

@@ -102,7 +102,7 @@ if ($Action -eq 'Install') {
     try {
         $Arguments = '-STA -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' +
             (Join-Path $Root 'windows.ps1') + '" -Action Tray -Node "' + $Node + '" -Ready ' + $Token
-        $Started = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $Arguments -WorkingDirectory $Root -WindowStyle Hidden -PassThru
+        $Started = Start-AlektorTrayProcess (Join-Path $PSHOME 'powershell.exe') $Arguments $Root
         try {
             for ($Attempt = 0; $Attempt -lt 100; $Attempt++) {
                 if ($Signal.WaitOne(250)) { Write-AlektorLog 'tray startup confirmed'; break }

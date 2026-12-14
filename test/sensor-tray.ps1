@@ -4,6 +4,13 @@ $ErrorActionPreference = 'Stop'
 $Root = Join-Path $env:USERPROFILE '.alektor'
 . (Join-Path $Bin 'delivery.ps1')
 . (Join-Path $Bin 'tray.ps1')
+# Use a harmless child to check the installer's real tray launch path.
+$Probe = Start-AlektorTrayProcess $Node '-e "require(''fs'').accessSync(''desktop-installed'')"' $Root
+try {
+    if (!$Probe.WaitForExit(5000) -or $Probe.ExitCode -ne 0) {
+        throw 'Tray working directory was not preserved'
+    }
+} finally { $Probe.Dispose() }
 $SensorState = @{ Text = '' }
 $script:Broker = $null
 $script:RestartAt = [DateTime]::MinValue

@@ -24,6 +24,17 @@ function Stop-AlektorTray([string]$Name = 'Local\AlektorTray', [int]$Timeout = 1
     }
 }
 
+# Start-Process -WorkingDirectory expands brackets as wildcards in profile names.
+function Start-AlektorTrayProcess([string]$Executable, [string]$Arguments, [string]$Directory) {
+    $Info = New-Object Diagnostics.ProcessStartInfo
+    $Info.FileName = $Executable
+    $Info.Arguments = $Arguments
+    $Info.WorkingDirectory = $Directory
+    $Info.UseShellExecute = $false
+    $Info.CreateNoWindow = $true
+    return [Diagnostics.Process]::Start($Info)
+}
+
 function Enter-AlektorTray($Lock) {
     # A previous process may have released ownership but still hold a handle.
     # The existence of the named object alone says nothing about ownership.
