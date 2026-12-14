@@ -30,6 +30,8 @@ Section
   InitPluginsDir
   SetOutPath "$INSTDIR"
   File "windows.ps1"
+  File "tray.ps1"
+  File "delivery.ps1"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${UninstallKey}" "DisplayName" "Alektor"
   WriteRegStr HKCU "${UninstallKey}" "Publisher" "Andreas Kariavoulas"
@@ -42,6 +44,8 @@ Section
   File "qrcode.js"
   File "pair.js"
   File "windows.ps1"
+  File "tray.ps1"
+  File "delivery.ps1"
   !insertmacro AlektorPowerShell '"$PLUGINSDIR\windows.ps1"'
   Pop $0
   StrCmp $0 0 +2
@@ -54,6 +58,8 @@ Section "Uninstall"
   Abort
   DeleteRegKey HKCU "${UninstallKey}"
   Delete "$INSTDIR\windows.ps1"
+  Delete "$INSTDIR\tray.ps1"
+  Delete "$INSTDIR\delivery.ps1"
   Delete "$INSTDIR\Alektor.Sensor.exe"
   Delete "$INSTDIR\Alektor.Sensor.msix"
   Delete "$INSTDIR\Uninstall.exe"

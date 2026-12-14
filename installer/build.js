@@ -36,6 +36,9 @@ try {
   }
   // Windows PowerShell 5.1 needs a BOM to read the Greek strings.
   fs.writeFileSync(path.join(stage, 'windows.ps1'), '\uFEFF' + read('windows.ps1'));
+  for (const script of ['tray.ps1', 'delivery.ps1']) {
+    fs.copyFileSync(path.join(root, 'bin', script), path.join(stage, script));
+  }
   fs.writeFileSync(path.join(stage, 'alektor.nsi'), read('alektor.nsi'));
   for (const name of ['Alektor.Sensor.exe', 'Alektor.Sensor.msix']) {
     const source = path.join(sensor.stage, name);

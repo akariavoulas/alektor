@@ -298,3 +298,99 @@ test('sensor installation keeps the Claude Code phone route distinct from the ho
   const cfg = { exactPhoneLinks: true };
   assert.equal(alertBody(cfg, privateAlert(cfg, payload)).click, 'claude://code/session_abc');
 });
+
+test('PowerShell starts and recovers a real broker, reports missing helper, handles an open mutex and redacts stderr', {
+  skip: process.platform !== 'win32' && !process.env.ALEKTOR_TEST_PWSH,
+}, () => {
+  const profile = path.join(dir, 'Test [profile] Δ');
+  const root = path.join(profile, '.alektor');
+  const bin = path.resolve(__dirname, '../bin');
+  fs.cpSync(bin, root, { recursive: true });
+  for (const name of ['desktop-installed', 'sensor-installed']) fs.writeFileSync(path.join(root, name), '');
+  // Exercise both directions of the real stream protocol on a host without WinForms.
+  fs.writeFileSync(path.join(root, 'test-broker.js'), `
+  require('./actual-sensor').start(() => require('node:child_process').spawn(process.execPath, ['test-helper.js'], {
+    stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+  }));
+  `);
+  fs.writeFileSync(path.join(root, 'test-helper.js'), `
+  const input = require('node:readline').createInterface({ input: process.stdin });
+  let active = false, pipe = false;
+  input.on('line', line => {
+    if (line === '3') active = true;
+    if (line === 'pipe-ready') pipe = true;
+    if (line === 'show' && active && pipe) console.log('{"Status":"shown"}');
+    else if (active && pipe) console.log('{"Status":"listening","Permission":"Allowed","Text":"private-sample"}');
+  });
+  `);
+  const output = execFileSync(process.env.ALEKTOR_TEST_PWSH || 'powershell.exe', ['-NoProfile', '-NonInteractive',
+    '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'sensor-tray.ps1'), process.execPath, bin],
+  { timeout: 35000, encoding: 'utf8', env: { ...process.env, USERPROFILE: profile, HOME: profile, LOCALAPPDATA: profile } });
+  assert.match(output, /tray supervision passed/);
+});
+
+test('helper lifecycle reports permission, subscription, callbacks, diagnostics and exit code without raw payloads', () => {
+  const traces = [], replies = [], children = [];
+  let time = 0, shown = 0;
+  const s = supervise({
+    now: () => time, switches: () => 3, observe() {}, reset() {},
+    status: (value, reason) => replies.push(reason || value), trace: line => traces.push(line), shown: () => shown++,
+    launch() {
+      const c = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
+      children.push(c);
+      return c;
+    },
+  });
+  s.tick();
+  const c = children[0];
+  const send = obj => c.stdout.write(JSON.stringify({ ...obj, Text: 'private-conversation' }) + '\n');
+  c.emit('spawn');
+  s.pipe('pipe-ready');
+  assert.equal(c.stdin.read().toString(), '3\npipe-ready\n');
+  for (const Status of ['Unspecified', 'listening', 'listening', 'receiving', 'shown', 'Denied']) send({ Status });
+  send({ Status: 'error', Permission: 'Allowed', Code: '0x80070005' });
+  assert.equal(shown, 1);
+  assert.deepEqual(traces, ['helper started', 'helper ready', 'permission Unspecified', 'listener Unspecified',
+    'permission Allowed', 'listener listening', 'listener receiving', 'permission Denied', 'listener Denied',
+    'permission Allowed', 'listener error 0x80070005']);
+  send({ Status: 'error', Permission: 'private-conversation', Code: 'private-conversation' });
+  c.emit('close', 7);
+  assert.equal(replies.at(-1), 'helper-exit 7');
+  assert.equal(traces.at(-1), 'helper exit code=7');
+  time += 1100;
+  s.tick();
+  assert.equal(children[1].stdin.read().toString(), 'pipe-ready\n3\n');
+  children[1].stdout.write('{"Status":"input-closed"}\n');
+  children[1].emit('close', 0);
+  assert.equal(replies.at(-1), 'helper-input');
+  assert.doesNotMatch(JSON.stringify({ traces, replies }), /private/);
+  s.close();
+});
+
+test('synchronous helper launch failures back off and unrecognized error details are never forwarded', () => {
+  let time = 0, attempts = 0;
+  const messages = [];
+  const s = supervise({
+    now: () => time, observe() {}, reset() {}, switches: () => 3,
+    trace: line => messages.push(line), status: (value, reason) => messages.push(reason),
+    launch() {
+      attempts++;
+      throw Object.assign(new Error('private data'), { code: attempts === 1 ? 'EPERM' : 'private' });
+    },
+  });
+  s.tick(); s.tick();
+  assert.equal(attempts, 1);
+  time += 1500;
+  s.tick();
+  assert.deepEqual(messages, ['helper start failed EPERM', 'helper-start EPERM', 'helper start failed unknown', 'helper-start unknown']);
+  s.close();
+});
+
+test('a failed endpoint write reports an error and never reports ready', async () => {
+  const endpoint = path.join(home, 'sensor-pipe');
+  fs.mkdirSync(endpoint);
+  try {
+    const error = await new Promise(resolve => listen(() => true, undefined, resolve));
+    assert.ok(error instanceof Error);
+  } finally { fs.rmdirSync(endpoint); }
+});

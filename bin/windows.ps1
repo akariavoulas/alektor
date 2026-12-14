@@ -1,4 +1,5 @@
-﻿param([ValidateSet('Install','Remove','Tray','on','off','Open')]$Action, [string]$Node, [ValidateSet('chat','code')]$Channel, [string]$Uri)
+﻿param([ValidateSet('Install','Remove','Tray','on','off','Open')]$Action, [string]$Node, [ValidateSet('chat','code')]$Channel, [string]$Uri,
+    [ValidatePattern('^[0-9a-f]{32}$')][string]$Ready)
 $ErrorActionPreference = 'Stop'
 $Root = Join-Path $env:USERPROFILE '.alektor'
 $Cli = Join-Path $Root 'alektor.js'
@@ -8,6 +9,12 @@ if ($Action -eq 'Open') {
     exit 0
 }
 . (Join-Path $PSScriptRoot 'delivery.ps1')
+. (Join-Path $PSScriptRoot 'tray.ps1')
+trap {
+    Write-AlektorLog "Windows $Action failed" $_
+    exit 1
+}
+if ($Action -eq 'Tray') { Write-AlektorLog 'tray start 2.6.0' }
 $Off = Join-Path $Root 'off'
 $Protocol = 'HKCU:\Software\Classes\alektor-open'
 $App = 'HKCU:\Software\Classes\AppUserModelId\Alektor.Notify'
@@ -17,8 +24,9 @@ $Shell = New-Object -ComObject WScript.Shell
 function New-AlektorShortcut($File, $Mode, $Scope) {
     $Link = $Shell.CreateShortcut($File)
     $Link.TargetPath = Join-Path $PSHOME 'powershell.exe'
-    $Link.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + (Join-Path $Root 'windows.ps1') + '" ' + $Mode + ' "' + $Node + '"'
+    $Link.Arguments = '-STA -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + (Join-Path $Root 'windows.ps1') + '" ' + $Mode + ' "' + $Node + '"'
     if ($Scope) { $Link.Arguments += ' ' + $Scope }
+    if ($Mode -eq 'Tray') { $Link.WorkingDirectory = $Root }
     $Link.WindowStyle = 7
     $Link.Save()
 }
@@ -28,7 +36,28 @@ function Repair-AlektorShortcut {
         New-AlektorShortcut $AppShortcut 'Tray'
         Write-AlektorLog 'Start menu shortcut created'
     }
-    if (!('AlektorShortcut' -as [type])) { Add-Type -Path (Join-Path $Root 'AlektorShortcut.cs') }
+    # In the sensor installer this interop is compiled into the helper.
+    # No CodeDOM compiler, temporary DLL or PowerShell source path resolution.
+    $Helper = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\Alektor\Alektor.Sensor.exe' }
+    if ($Menus -and $AppShortcut -eq (Join-Path $Menus 'Alektor.lnk') -and [IO.File]::Exists($Helper) -and
+        [IO.File]::Exists((Join-Path $Root 'sensor-installed'))) {
+        try {
+            $Repair = Start-Process -FilePath $Helper -ArgumentList '--repair-shortcut' -PassThru
+            try {
+                if (!$Repair.WaitForExit(8000)) { $Repair.Kill(); throw 'Shortcut verification timeout' }
+                if ($Repair.ExitCode -eq 0) {
+                    Write-AlektorLog 'System.AppUserModel.ID Alektor.Notify verified'
+                    return
+                }
+                Write-AlektorLog ("shortcut helper failed code=0x" + $Repair.ExitCode.ToString('X8'))
+            } finally { $Repair.Dispose() }
+        } catch { Write-AlektorLog 'shortcut helper launch failed' $_ }
+    }
+    # npm-only installs have no helper.
+    if (!('AlektorShortcut' -as [type])) {
+        $Source = [IO.File]::ReadAllText((Join-Path $Root 'AlektorShortcut.cs'))
+        Add-Type -TypeDefinition $Source
+    }
     if (![AlektorShortcut]::Check($AppShortcut, $true)) { throw 'AppUserModelID verification failed' }
     Write-AlektorLog 'System.AppUserModel.ID Alektor.Notify verified'
 }
@@ -54,21 +83,9 @@ function Repair-AlektorNotifications {
 }
 $Switches = @('Chat','Code')
 if ($Action -eq 'Install') {
-    # Give the v2 tray a chance to exit and release its single-instance mutex.
-    $Marker = Join-Path $Root 'desktop-installed'
-    try {
-        $Existing = [Threading.Mutex]::OpenExisting('Local\AlektorTray')
-        Remove-Item $Marker -ErrorAction SilentlyContinue
-        try {
-            if ($Existing.WaitOne(5000)) { $Existing.ReleaseMutex() }
-        } catch [Threading.AbandonedMutexException] {
-            $Existing.ReleaseMutex()
-        } finally {
-            $Existing.Dispose()
-            New-Item $Marker -ItemType File -Force | Out-Null
-        }
-    } catch [Threading.WaitHandleCannotBeOpenedException] {}
-
+    Stop-AlektorTray
+    # Refresh the main link too. A previous Node path may no longer exist.
+    try { New-AlektorShortcut $AppShortcut 'Tray' } catch { Write-AlektorLog 'shortcut refresh failed' $_ }
     Repair-AlektorNotifications
     New-AlektorShortcut $Startup 'Tray'
     foreach ($Mode in 'on','off') {
@@ -78,14 +95,29 @@ if ($Action -eq 'Install') {
             New-AlektorShortcut $File $Mode $Switch.ToLowerInvariant()
         }
     }
-    Start-Process $Startup
+    # Launch directly from a stable working directory and require this
+    # instance to acknowledge startup before the installer reports success.
+    $Token = [Guid]::NewGuid().ToString('N')
+    $Signal = [Threading.EventWaitHandle]::new($false, 'ManualReset', "Local\AlektorReady-$Token")
+    try {
+        $Arguments = '-STA -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' +
+            (Join-Path $Root 'windows.ps1') + '" -Action Tray -Node "' + $Node + '" -Ready ' + $Token
+        $Started = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $Arguments -WorkingDirectory $Root -WindowStyle Hidden -PassThru
+        try {
+            for ($Attempt = 0; $Attempt -lt 100; $Attempt++) {
+                if ($Signal.WaitOne(250)) { Write-AlektorLog 'tray startup confirmed'; break }
+                if ($Started.HasExited) { Write-AlektorLog "tray startup exit code=$($Started.ExitCode)"; throw 'Tray exited before startup' }
+            }
+            if ($Attempt -eq 100) { Write-AlektorLog 'tray startup timeout'; throw 'Tray startup timeout' }
+        } finally { $Started.Dispose() }
+    } finally { $Signal.Dispose() }
     exit 0
 }
 if ($Action -eq 'Remove') {
-    Remove-Item $AppShortcut, $Startup, (Join-Path $Menus 'Alektor ON.lnk'), (Join-Path $Menus 'Alektor OFF.lnk') -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $AppShortcut, $Startup, (Join-Path $Menus 'Alektor ON.lnk'), (Join-Path $Menus 'Alektor OFF.lnk') -ErrorAction SilentlyContinue
     foreach ($Switch in $Switches) {
         foreach ($Mode in 'ON','OFF') {
-            Remove-Item (Join-Path $Menus "Alektor $Switch $Mode.lnk") -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $Menus "Alektor $Switch $Mode.lnk") -ErrorAction SilentlyContinue
         }
     }
     Remove-Item $Protocol, $App -Recurse -ErrorAction SilentlyContinue
@@ -96,13 +128,14 @@ if ($Action -ne 'Tray') {
     exit $LASTEXITCODE
 }
 
-$NewInstance = $false
-$Mutex = New-Object Threading.Mutex($true, 'Local\AlektorTray', [ref]$NewInstance)
+$Mutex = [Threading.Mutex]::new($false, 'Local\AlektorTray')
+$NewInstance = Enter-AlektorTray $Mutex
 if (-not $NewInstance) { exit 0 }
 Repair-AlektorNotifications
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type 'using System; using System.Runtime.InteropServices; public class AlektorIcon { [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h); }'
+try { Add-Type 'using System; using System.Runtime.InteropServices; public class AlektorIcon { [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h); }' }
+catch { Write-AlektorLog 'tray icon cleanup unavailable' $_ }
 function New-AlektorIcon($Color) {
     $Bitmap = New-Object Drawing.Bitmap(32,32)
     $Graphics = [Drawing.Graphics]::FromImage($Bitmap)
@@ -111,7 +144,7 @@ function New-AlektorIcon($Color) {
     $Graphics.DrawEllipse([Drawing.Pens]::White, 2, 2, 28, 28)
     $Handle = $Bitmap.GetHicon()
     $Copy = [Drawing.Icon]::FromHandle($Handle).Clone()
-    [AlektorIcon]::DestroyIcon($Handle) | Out-Null
+    if ('AlektorIcon' -as [type]) { [void][AlektorIcon]::DestroyIcon($Handle) }
     $Graphics.Dispose()
     $Bitmap.Dispose()
     return $Copy
@@ -123,7 +156,7 @@ $Tray.ContextMenuStrip = New-Object Windows.Forms.ContextMenuStrip
 $ChatItem = $Tray.ContextMenuStrip.Items.Add('Claude Chat')
 $CodeItem = $Tray.ContextMenuStrip.Items.Add('Code')
 function Get-AlektorState($Scope) {
-    if ((Test-Path $Off) -or (Test-Path (Join-Path $Root "off-$Scope"))) { return 'OFF' }
+    if ((Test-Path -LiteralPath $Off) -or (Test-Path -LiteralPath (Join-Path $Root "off-$Scope"))) { return 'OFF' }
     return 'ON'
 }
 function Update-AlektorTray {
@@ -149,43 +182,8 @@ $SensorState = $Tray.ContextMenuStrip.Items.Add('Sensor / Αισθητήρας �
 $SensorState.Enabled = $false
 $script:Broker = $null
 $script:RestartAt = [DateTime]::MinValue
-function Update-AlektorSensor {
-    if (!$script:Broker -or $script:Broker.HasExited) {
-        $SensorState.Text = 'Sensor offline / Εκτός σύνδεσης'
-        if ([DateTime]::UtcNow -lt $script:RestartAt) { return }
-        $script:RestartAt = [DateTime]::UtcNow.AddSeconds(5)
-        if (!(Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\Alektor\Alektor.Sensor.exe'))) { return }
-        if ($script:Broker) { $script:Broker.Dispose() }
-        $Info = New-Object Diagnostics.ProcessStartInfo
-        $Info.FileName = $Node
-        $Info.Arguments = '"' + (Join-Path $Root 'sensor.js') + '"'
-        $Info.UseShellExecute = $false
-        $Info.RedirectStandardInput = $true
-        $Info.RedirectStandardOutput = $true
-        $Info.CreateNoWindow = $true
-        $script:Broker = [Diagnostics.Process]::Start($Info)
-        $script:Line = $script:Broker.StandardOutput.ReadLineAsync()
-    }
-    if ($script:Line.IsCompleted -and !$script:Broker.HasExited) {
-        $SensorState.Text = switch ($script:Line.Result) {
-            'receiving'   { 'Live event received / Ελήφθη ειδοποίηση' }
-            'listening'   { 'Notifications active / Ειδοποιήσεις ενεργές' }
-            'Allowed'     { 'Idle / Σε αδράνεια' }
-            'Denied'      { 'UIA only — access denied / Άρνηση πρόσβασης' }
-            'identity'    { 'UIA only — no identity / Χωρίς ταυτότητα' }
-            'Unspecified' { 'UIA only — pending / Αναμονή άδειας' }
-            'error'       { 'UIA only — listener error / Σφάλμα ειδοποιήσεων' }
-            default       { 'Sensor offline / Εκτός σύνδεσης' }
-        }
-        $script:Line = $script:Broker.StandardOutput.ReadLineAsync()
-    }
-}
-$SensorItem.Add_Click({
-    try {
-        Update-AlektorSensor
-        if ($script:Broker -and !$script:Broker.HasExited) { $script:Broker.StandardInput.WriteLine('show') }
-    } catch { $SensorState.Text = 'Sensor offline / Εκτός σύνδεσης' }
-})
+$script:StartFailures = 0
+$SensorItem.Add_Click({ Show-AlektorSensor })
 $Tray.ContextMenuStrip.Items.Add('Repair Claude Chat').Add_Click({
     & $Node $Cli setup chat | Out-Null
 })
@@ -206,26 +204,41 @@ function Start-AlektorCheck {
 $Timer = New-Object Windows.Forms.Timer
 $Timer.Interval = 1000
 $Timer.Add_Tick({
-    if (-not (Test-Path (Join-Path $Root 'desktop-installed'))) { [Windows.Forms.Application]::Exit(); return }
-    Start-AlektorCheck
-    try { Update-AlektorSensor } catch { $SensorState.Text = 'Sensor offline / Εκτός σύνδεσης' }
+    if (![IO.File]::Exists((Join-Path $Root 'desktop-installed'))) {
+        Write-AlektorLog 'tray stop requested'
+        [Windows.Forms.Application]::Exit()
+        return
+    }
+    Update-AlektorSensor
+    if ($script:StartupSignal) { Confirm-AlektorStartup }
+    if ($script:ShowBy -and [DateTime]::UtcNow -gt $script:ShowBy) {
+        Write-AlektorLog 'sensor diagnostics timeout'
+        if ($script:CanShow) { Set-AlektorSensorState 'Diagnostics timed out / Ο έλεγχος δεν απαντά' }
+        Show-AlektorSensorFailure
+    }
+    try { Start-AlektorCheck } catch { Write-AlektorLog 'tray agent check failed' $_ }
     Update-AlektorTray
 })
-Update-AlektorTray
-$Tray.Visible = $true
-$Timer.Start()
-try { [Windows.Forms.Application]::Run() }
-finally {
-    if ($script:Broker) {
-        try {
-            $script:Broker.StandardInput.Close()
-            [void]$script:Broker.WaitForExit(3000)
-        } catch {}
-        $script:Broker.Dispose()
+try {
+    Update-AlektorSensor
+    Update-AlektorTray
+    $Tray.Visible = $true
+    $Timer.Start()
+    Write-AlektorLog 'tray ready'
+    if ($Ready) {
+        $script:StartupSignal = [Threading.EventWaitHandle]::OpenExisting("Local\AlektorReady-$Ready")
+        $script:StartupDeadline = [DateTime]::UtcNow.AddSeconds(10)
     }
+    [Windows.Forms.Application]::Run()
+} finally {
+    $Timer.Stop()
+    if ($script:StartupSignal) { $script:StartupSignal.Dispose() }
+    Stop-AlektorBroker
     $Timer.Dispose()
     $Tray.Dispose()
     $Green.Dispose()
     $Grey.Dispose()
+    Write-AlektorLog 'tray stopped'
+    $Mutex.ReleaseMutex()
     $Mutex.Dispose()
 }

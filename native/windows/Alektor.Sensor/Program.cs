@@ -29,6 +29,18 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if (args is ["--repair-shortcut"])
+        {
+            // Fixed per-user destination, no user-supplied path or shell command.
+            try
+            {
+                string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+                Environment.ExitCode = programs.Length > 0 &&
+                    AlektorShortcut.Check(Path.Combine(programs, "Alektor.lnk"), true) ? 0 : 1;
+            }
+            catch (Exception ex) { Environment.ExitCode = ex.HResult == 0 ? 1 : ex.HResult; }
+            return;
+        }
         ApplicationConfiguration.Initialize();
         if (args is ["--consent"])
         {
@@ -63,30 +75,59 @@ internal static class Program
             Output(item);
         });
         var watcher = new AutomationWatcher(profiles, Report);
-        var notifications = new Notifications(profiles, view.Permission, Report);
-        var thread = new Thread(watcher.Run) { IsBackground = true };
+        var notifications = new Notifications(profiles, Report);
+        var thread = new Thread(() => {
+            try { watcher.Run(); }
+            catch (Exception ex)
+            {
+                Output(new { Status = "uia-error", Code = $"0x{ex.HResult:X8}" });
+                Environment.ExitCode = 2;
+                view.BeginInvoke(context.ExitThread);
+            }
+        }) { IsBackground = true };
         thread.SetApartmentState(ApartmentState.MTA);
         thread.Start();
+        bool configured = false;
         void Refresh()
         {
+            // A timer tick alone cannot establish that the broker's input arrived.
+            if (!configured) return;
             watcher.Enable(view.Mask);
             notifications.Refresh((view.Mask & 1) != 0, (view.Mask & 2) != 0);
+            view.Permission(notifications.Status, notifications.ErrorCode);
             if (Environment.TickCount64 - Interlocked.Read(ref watcher.Heartbeat) < 20000)
-                Output(new { Status = view.Status });
+                Output(new { notifications.Status, notifications.Permission, Code = notifications.ErrorCode });
         }
         using var timer = new System.Windows.Forms.Timer { Interval = 3000 };
         timer.Tick += (_, _) => Refresh();
         timer.Start();
         _ = Task.Run(() => {
-            using var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
-            while (input.ReadLine() is { } line)
+            try
             {
-                view.BeginInvoke(() => {
-                    if (line == "show") { view.Show(); view.WindowState = FormWindowState.Normal; view.Activate(); }
-                    else if (line is "0" or "1" or "2" or "3") { view.SetMask(int.Parse(line)); Refresh(); }
-                    else if (line.StartsWith("event ")) view.Delivered(line.Split(' '));
-                });
+                using var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
+                while (input.ReadLine() is { } line)
+                {
+                    view.BeginInvoke(() => {
+                        if (line == "show")
+                        {
+                            view.Show();
+                            view.WindowState = FormWindowState.Normal;
+                            view.Activate();
+                            Output(new { Status = "shown" });
+                        }
+                        else if (line is "0" or "1" or "2" or "3")
+                        {
+                            view.SetMask(int.Parse(line));
+                            configured = true;
+                            Refresh();
+                        }
+                        else if (line == "pipe-ready" || line.StartsWith("pipe-error ")) view.Connection(line);
+                        else if (line.StartsWith("event ")) view.Delivered(line.Split(' '));
+                    });
+                }
             }
+            catch (IOException) { Environment.ExitCode = 3; }
+            try { Output(new { Status = "input-closed" }); } catch (IOException) { }
             view.BeginInvoke(context.ExitThread);
         });
         Application.Run(context);

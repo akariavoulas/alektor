@@ -20,6 +20,8 @@ $script:Deployments = 0
 $script:Removed = 0
 $script:Signature = 'NotSigned'
 $script:Version = '2.6.0.0'
+$script:Steps = @()
+function Write-AlektorLog($Step) { $script:Steps += $Step }
 function Test-AlektorExternalLocation { return $true }
 function Test-Path { return $true }
 function Copy-Item($Source, $Destination, [switch]$Force) {}
@@ -57,4 +59,6 @@ if ($script:Deployments -ne 2 -or $script:Saved -notlike '*2.6.0.1*') { throw 'F
 Remove-AlektorIdentity
 Remove-AlektorIdentity
 if ($script:Registered -or $script:Saved -or $script:Removed -ne 1) { throw 'Removal failed' }
+if ($script:Steps -notcontains 'sensor package registered' -or
+    $script:Steps -notcontains 'sensor helper signature not verified') { throw 'Missing setup diagnosis' }
 'deployment checks passed'

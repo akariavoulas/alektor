@@ -6,22 +6,8 @@ function Show-AlektorMessage([string]$Text) {
 }
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\Alektor'
 $IdentityKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Alektor'
-function Stop-AlektorTray {
-    # The existing tray exits on marker removal, closing its child pipes.
-    $Marker = Join-Path $env:USERPROFILE '.alektor\desktop-installed'
-    if (!(Test-Path $Marker)) { return }
-    try { $Existing = [Threading.Mutex]::OpenExisting('Local\AlektorTray') }
-    catch [Threading.WaitHandleCannotBeOpenedException] { return }
-    Remove-Item -LiteralPath $Marker
-    try {
-        if (!$Existing.WaitOne(12000)) { throw 'Close Alektor from the tray and retry.' }
-        $Existing.ReleaseMutex()
-    } catch [Threading.AbandonedMutexException] {
-    } finally {
-        $Existing.Dispose()
-        New-Item $Marker -ItemType File -Force | Out-Null
-    }
-}
+. (Join-Path $PSScriptRoot 'delivery.ps1')
+. (Join-Path $PSScriptRoot 'tray.ps1')
 function Remove-AlektorIdentity {
     $Installed = (Get-ItemProperty $IdentityKey -ErrorAction SilentlyContinue).SensorPackage
     if ($Installed -notmatch '^Alektor\.Sensor_[\d.]+_neutral__[\w]+$') { return }
@@ -36,18 +22,20 @@ function Test-AlektorExternalLocation {
 function Install-AlektorSensor {
     $Exe = Join-Path $InstallDir 'Alektor.Sensor.exe'
     $Package = Join-Path $InstallDir 'Alektor.Sensor.msix'
-    Copy-Item (Join-Path $PSScriptRoot 'Alektor.Sensor.exe') $Exe -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Alektor.Sensor.exe') -Destination $Exe -Force
     $Incoming = Join-Path $PSScriptRoot 'Alektor.Sensor.msix'
-    if (!(Test-Path $Incoming) -or !(Test-AlektorExternalLocation)) {
+    if (!(Test-Path -LiteralPath $Incoming) -or !(Test-AlektorExternalLocation)) {
+        Write-AlektorLog 'sensor identity package or external location unavailable'
         Remove-AlektorIdentity
         return
     }
-    Copy-Item $Incoming $Package -Force
+    Copy-Item -LiteralPath $Incoming -Destination $Package -Force
     try {
         # AppX deployment verifies the MSIX signature and publisher. The helper
         # must itself be signed by the same publisher before we enable identity.
-        $Helper = Get-AuthenticodeSignature $Exe
+        $Helper = Get-AuthenticodeSignature -LiteralPath $Exe
         if ($Helper.Status -ne 'Valid') {
+            Write-AlektorLog 'sensor helper signature not verified'
             Remove-AlektorIdentity
             return
         }
@@ -63,8 +51,10 @@ function Install-AlektorSensor {
         $Active = Get-AppxPackage -Name Alektor.Sensor | Where-Object { $_.Publisher -eq $Subject }
         if (!$Active) { throw 'Identity missing' }
         New-ItemProperty $IdentityKey SensorPackage -Value $Active.PackageFullName -Force | Out-Null
+        Write-AlektorLog 'sensor package registered'
         Start-Process -FilePath $Exe -ArgumentList '--consent' -Wait
     } catch {
+        Write-AlektorLog 'sensor notification setup failed' $_
         Show-AlektorMessage "Notification setup failed. Window monitoring is still available. See Sensor Diagnostics.$([Environment]::NewLine)Η ρύθμιση ειδοποιήσεων απέτυχε. Ο έλεγχος παραθύρων παραμένει διαθέσιμος."
     }
 }
@@ -73,7 +63,7 @@ try {
         Stop-AlektorTray
         Remove-AlektorIdentity
         $Cli = Join-Path $env:USERPROFILE '.alektor\alektor.js'
-        if (Test-Path $Cli) {
+        if (Test-Path -LiteralPath $Cli) {
             & node.exe $Cli uninstall --purge
             if ($LASTEXITCODE) { throw 'Some settings could not be restored. Check .alektor-backup files.' }
         }

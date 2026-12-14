@@ -23,6 +23,8 @@ On Linux, use the same commands with `npm`, the .NET 10 SDK, tar, zip, unzip and
 
 Perform these steps locally with the SSL.com YubiKey. Use the complete SHA-1 thumbprint of the signing certificate that starts with **E3A2BF3C**. No private key leaves the hardware. Run each step separately, check the result, and stop on any error. The commands below are instructions only.
 
+For the tray and shortcut fix, rebuild all three files. The helper now contains the shortcut registration code. Do not reuse the previous signed EXE. The example revision below must be higher than the installed package revision. For example, use `2` after `2.6.0.1`.
+
 1. Prepare both manifests using the exact Subject from the signing certificate. Use a higher revision (0–65535) for each updated signed identity package under the same release. Changing the publisher changes identity. Windows must already trust the public chain.
 
 ```powershell

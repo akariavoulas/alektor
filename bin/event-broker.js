@@ -47,7 +47,7 @@ function request(data, address) {
 
 // IPC can ask if an event is a duplicate or claim an opaque activation token.
 // There is no remote "send alert", file path, URL, command, or focus operation.
-function listen(decide, address) {
+function listen(decide, address, report = () => {}) {
   const nonce = randomBytes(16).toString('hex');
   const server = net.createServer(socket => {
     socket.on('error', () => socket.destroy());
@@ -74,11 +74,13 @@ function listen(decide, address) {
       } catch { socket.destroy(); }
     });
   });
-  server.on('error', () => {}); // legacy hooks remain independent if IPC is unavailable
+  server.once('error', error => { server.close(); report(error); });
   server.listen(address || pipe(nonce), () => {
     if (!address) {
-      try { fs.writeFileSync(endpoint, nonce, { mode: 0o600 }); } catch { server.close(); }
+      try { fs.writeFileSync(endpoint, nonce, { mode: 0o600 }); }
+      catch (error) { server.close(); report(error); return; }
     }
+    report();
   });
   server.on('close', () => {
     if (!address) {

@@ -2,13 +2,13 @@ namespace Alektor.Sensor;
 
 internal sealed class Diagnostics : Form
 {
+    readonly Label connection = new() { AutoSize = true, Padding = new Padding(4), Text = "Broker / Σύνδεση — …" };
     readonly Label permission = new() { AutoSize = true, Padding = new Padding(4, 10, 4, 4) };
     readonly ListView apps = Table("App / Εφαρμογή", "UI Automation / Κατάσταση");
     readonly ListView events = Table("Time / Ώρα", "App / Εφαρμογή", "Event / Συμβάν", "Source / Πηγή");
     readonly Dictionary<string, ListViewItem> rows = [];
     readonly Dictionary<(string App, long Window), string> states = [];
     readonly Profiles profiles;
-    public string Status { get; private set; } = "idle";
     public int Mask { get; private set; }
     public bool EnabledFor(string app) => profiles.Apps.Any(a => a.Id == app && (Mask & (a.Channel == "chat" ? 1 : 2)) != 0);
 
@@ -19,11 +19,13 @@ internal sealed class Diagnostics : Form
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(800, 570);
         Size = new Size(875, 620);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, Padding = new Padding(12) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 5, Padding = new Padding(12) };
+        layout.RowStyles.Add(new(SizeType.AutoSize));
         layout.RowStyles.Add(new(SizeType.AutoSize));
         layout.RowStyles.Add(new(SizeType.Absolute, 190));
         layout.RowStyles.Add(new(SizeType.Percent, 100));
         layout.RowStyles.Add(new(SizeType.AutoSize));
+        layout.Controls.Add(connection);
         layout.Controls.Add(permission);
         layout.Controls.Add(apps);
         layout.Controls.Add(events);
@@ -53,6 +55,7 @@ internal sealed class Diagnostics : Form
 
     static string LabelFor(string state) => state switch {
         "identity" => "Missing package identity / Χωρίς ταυτότητα πακέτου",
+        "error" => "Listener error / Σφάλμα ειδοποιήσεων",
         "Allowed" => "Allowed, idle / Άδεια, σε αδράνεια",
         "receiving" => "Live event received / Ελήφθη ζωντανή ειδοποίηση",
         "listening" => "Listening / Ενεργή σύνδεση",
@@ -65,10 +68,16 @@ internal sealed class Diagnostics : Form
         "idle" => "Idle / Αδράνεια", _ => "Error / Σφάλμα"
     };
 
-    public void Permission(string state)
+    public void Connection(string line)
     {
-        Status = state;
-        permission.Text = "Windows notifications / Ειδοποιήσεις Windows — " + LabelFor(state);
+        connection.Text = line == "pipe-ready"
+            ? "Broker connected / Σύνδεση ενεργή"
+            : "Broker pipe error / Σφάλμα σύνδεσης — " + line[11..];
+    }
+
+    public void Permission(string state, string? code = null)
+    {
+        permission.Text = "Windows notifications / Ειδοποιήσεις Windows — " + LabelFor(state) + (code == null ? "" : " " + code);
     }
     public void SetMask(int mask)
     {

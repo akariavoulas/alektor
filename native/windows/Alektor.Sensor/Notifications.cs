@@ -4,8 +4,11 @@ using Windows.UI.Notifications.Management;
 
 namespace Alektor.Sensor;
 
-internal sealed class Notifications(Profiles profiles, Action<string> status, Action<Observation> report)
+internal sealed class Notifications(Profiles profiles, Action<Observation> report)
 {
+    public string Status { get; private set; } = "Unspecified";
+    public string Permission { get; private set; } = "Unspecified";
+    public string? ErrorCode { get; private set; }
     private UserNotificationListener? listener;
     private volatile bool chat, code;
     private volatile bool subscribed, received;
@@ -27,11 +30,14 @@ internal sealed class Notifications(Profiles profiles, Action<string> status, Ac
     {
         chat = watchChat;
         code = watchCode;
-        if (!Identified) { status("identity"); return; }
+        ErrorCode = null;
+        if (!Identified) { Status = Permission = "identity"; return; }
+        Permission = "error";
         try
         {
             listener ??= UserNotificationListener.Current;
             var access = listener.GetAccessStatus();
+            Permission = access.ToString();
             bool enable = (chat || code) && access == UserNotificationListenerAccessStatus.Allowed;
             if (enable != subscribed)
             {
@@ -40,9 +46,13 @@ internal sealed class Notifications(Profiles profiles, Action<string> status, Ac
                 subscribed = enable;
                 received = false;
             }
-            status(subscribed ? (received ? "receiving" : "listening") : access.ToString());
+            Status = subscribed ? (received ? "receiving" : "listening") : Permission;
         }
-        catch { status("error"); }
+        catch (Exception ex)
+        {
+            Status = "error";
+            ErrorCode = $"0x{ex.HResult:X8}";
+        }
     }
 
     private void OnChange(UserNotificationListener sender, UserNotificationChangedEventArgs e)

@@ -17,5 +17,6 @@
   <ItemGroup>
     <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0" />
     <EmbeddedResource Include="profiles.json" />
+    <Compile Include="../../../bin/AlektorShortcut.cs" Link="AlektorShortcut.cs" />
   </ItemGroup>
 </Project>
