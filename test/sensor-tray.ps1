@@ -129,6 +129,14 @@ try {
     if (!$script:CanShow) { throw 'Live helper not available' }
     Read-AlektorSensorState 'error 0x80070005'
     if ($SensorState.Text -notmatch '0x80070005') { throw 'No HRESULT' }
+    Read-AlektorSensorState 'fallback subscribe 0x800706BE'
+    if ($SensorState.Text -notmatch 'subscribe 0x800706BE' -or !$script:CanShow) { throw 'Subscription failure not diagnosed' }
+    Read-AlektorSensorState 'polling'
+    if ($SensorState.Text -notmatch 'Checking recent') { throw 'Missing poll state' }
+    Read-AlektorSensorState 'polled'
+    if ($SensorState.Text -notmatch 'New notification') { throw 'Missing poll evidence' }
+    Read-AlektorSensorState 'paused snapshot 0x803E0105'
+    if ($SensorState.Text -notmatch 'snapshot 0x803E0105' -or !$script:CanShow) { throw 'Missing fallback diagnostics' }
     Read-AlektorSensorState 'private-stdout'
     if ($SensorState.Text -match 'private') { throw 'Reflected stdout' }
     $Entries = [IO.File]::ReadAllText($Log)

@@ -39,14 +39,14 @@ function observation(raw) {
     return { app, channel, target, source: 'toast', state, token: raw.Scope };
   }
   if (!['uia', 'uia5'].includes(raw.Source) ||
-      !['running', 'ready', 'complete', 'approval', 'cancelled', 'failed', 'lost', 'unknown'].includes(state) ||
+      !['running', 'ready', 'complete', 'settling', 'approval', 'cancelled', 'failed', 'lost', 'unknown'].includes(state) ||
       !Number.isSafeInteger(raw.Pid) || raw.Pid <= 0 || !Number.isSafeInteger(raw.Window) || !raw.Window) return;
   const allowed = [process];
   if (process === 'Code') allowed.push('Code - Insiders');
   if (channel === 'chat') allowed.push('chrome', 'msedge');
   if (typeof raw.Process !== 'string') return;
   const name = allowed.find(x => x.toLowerCase() === raw.Process.toLowerCase());
-  if (!name) return;
+  if (!name || (state === 'settling' && (app !== 'Claude' || name !== 'Claude'))) return;
   const url = conversation(app, raw.Url);
   const surface = [raw.Pid, raw.Window, raw.Scope].join(':');
   Object.assign(target, { pid: raw.Pid, hwnd: raw.Window, process: name, url });
@@ -54,7 +54,7 @@ function observation(raw) {
 }
 
 // Never infer completion from a missing window, a timeout or a lone Stop disappearance.
-// A second positive snapshot is required after the settling interval.
+// A settling sample starts the clock but only a later ready/complete can finish the turn.
 class Tasks {
   constructor() {
     this.active = new Map();
@@ -104,7 +104,7 @@ class Tasks {
     }
     if (now - t.seen > 12000) { this.active.delete(key); return; }
     t.ready ??= now;
-    if (now - t.ready < 2000) return;
+    if (state === 'settling' || now - t.ready < 2000) return;
     this.active.delete(key);
     if (t.ready - t.start < minSeconds * 1000) return;
     return { ...o, cycle: t.cycle, event: 'done' };

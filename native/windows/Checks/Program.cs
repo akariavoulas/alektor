@@ -24,7 +24,7 @@ foreach (var app in p.Apps)
     Check(stopped.State == "cancelled");
     var error = new Evidence(p, app, false);
     error.Include(true, "Retry");
-    Check(error.State == "failed");
+    Check(error.State == (app.Id == "Claude" ? "unknown" : "failed"));
     var task = new Evidence(p, app, false);
     task.Include(false, "Waiting for input");
     Check(task.State == "approval");
@@ -32,6 +32,111 @@ foreach (var app in p.Apps)
     text.Include(false, "Stop");
     Check(text.State == "unknown");
 }
+Evidence Claude(string? button = null, string? status = null, bool interrupted = false)
+{
+    var e = new Evidence(p, p.Apps[0], interrupted);
+    if (button != null) e.Include(true, button);
+    if (status != null) e.Include(false, status);
+    return e;
+}
+
+// Windows 11 trace: an idle conversation has a Retry action. Another turn
+// transitions directly to Retry or temporarily exposes no recognized controls.
+foreach (string retry in new[] { "Retry", "Try again", "Επανάληψη", "Δοκιμάστε ξανά" })
+{
+    var reply = new ClaudeReply();
+    Check(reply.Update(Claude(retry), 0) == "unknown");
+    Check(reply.Update(Claude("Stop generating"), 100) == "running");
+    Check(reply.Update(Claude(retry), 300) == "settling");
+    Check(reply.Update(Claude(retry), 2200) == "settling");
+    Check(reply.Update(Claude(retry), 2400) == "complete");
+    Check(reply.Update(Claude("Διακοπή"), 5000) == "running");
+    Check(reply.Update(Claude(), 6200) == "settling");
+    Check(reply.Update(Claude(retry), 8500) == "complete");
+}
+
+var ambiguous = new ClaudeReply();
+Check(ambiguous.Update(Claude(), 0) == "unknown");
+Check(ambiguous.Update(Claude(), 3000) == "unknown");
+Check(ambiguous.Update(Claude("Stop"), 5000) == "running");
+Check(ambiguous.Update(Claude(), 5300) == "settling");
+Check(ambiguous.Update(Claude("Stop"), 6500) == "running");
+Check(ambiguous.Update(Claude(), 7300) == "settling");
+Check(ambiguous.Update(Claude(), 9100) == "settling");
+Check(ambiguous.Update(Claude(), 9600) == "complete");
+var disabled = Claude("Retry");
+disabled.Include(true, "Αποστολή", "send-button", false);
+disabled.Include(true, "my private prompt", "secret");
+disabled.Include(true, "STOP GENERATING…", "conversation-1234");
+Check(disabled.Controls.Contains("Button Αποστολή id=send-button disabled"));
+Check(disabled.Controls.Contains("Button Stop generating id=other"));
+Check(!disabled.Controls.Contains("private") && !disabled.Controls.Contains("secret") && !disabled.Controls.Contains("1234"));
+var observation = new Observation("Claude", "running") { Controls = disabled.Controls };
+string wire = System.Text.Json.JsonSerializer.Serialize(observation);
+Check(!wire.Contains("Controls") && !wire.Contains("send-button") && !wire.Contains("private"));
+Check(wire.Contains("\"App\":\"Claude\"") && wire.Contains("\"State\":\"running\""));
+var composer = Claude("Retry");
+composer.Include(true, "Send message", "send-button", false);
+Check(composer.State == "ready");
+
+foreach (var failure in new[] { "Something went wrong", "Task failed", "Αποτυχία απάντησης" })
+{
+    var reply = new ClaudeReply();
+    Check(reply.Update(Claude(status: failure), 0) != "failed");
+    Check(reply.Update(Claude("Stop"), 100) == "running");
+    Check(reply.Update(Claude("Retry", failure), 500) == "settling"); // stale status from before this turn
+    Check(reply.Update(Claude("Retry", failure), 2800) == "complete");
+    reply = new ClaudeReply();
+    Check(reply.Update(Claude("Stop"), 0) == "running");
+    Check(reply.Update(Claude("Retry"), 1000) == "settling");
+    Check(reply.Update(Claude("Retry", failure), 2000) == "failed");
+    Check(reply.Update(Claude("Send"), 6200) != "complete");
+}
+var twoErrors = new ClaudeReply();
+Check(twoErrors.Update(Claude("Stop", "Task failed"), 0) == "running");
+var nextError = Claude("Retry", "Task failed");
+nextError.Include(false, "Task failed");
+Check(twoErrors.Update(nextError, 1000) == "failed");
+var cancel = new ClaudeReply();
+Check(cancel.Update(Claude("Stop"), 100) == "running");
+Check(cancel.Update(Claude("Stop", interrupted: true), 200) == "cancelled");
+Check(cancel.Update(Claude("Stop"), 500) == "cancelled");
+Check(cancel.Update(Claude("Retry"), 1000) == "unknown");
+Check(cancel.Update(Claude("Retry"), 4000) == "unknown");
+Check(cancel.Update(Claude("Stop"), 4500) == "running");
+Check(cancel.Update(Claude(status: "Διακόπηκε"), 5000) == "cancelled");
+Check(cancel.Update(Claude("Send"), 8000) == "ready");
+Check(cancel.Update(Claude("Stop"), 9000) == "running");
+Check(cancel.Update(Claude(status: "Waiting for input"), 9200) == "approval");
+Check(cancel.Update(Claude("Retry"), 11600) == "unknown");
+Check(cancel.Update(Claude("Stop"), 12000) == "running");
+Check(cancel.Update(Claude(), 12300, minimized: true) == "unknown");
+Check(cancel.Update(Claude(), 16000, minimized: true) == "unknown");
+Check(cancel.Update(Claude("Retry"), 26000) == "unknown");
+
+var policy = new ListenerPolicy();
+Check(policy.Due(0) && !policy.Polling);
+policy.Failed(0);
+Check(policy.Polling && !policy.Due(5999) && policy.Due(6000));
+policy.Failed(6000);
+Check(!policy.Due(20999) && policy.Due(21000));
+policy.Failed(21000);
+Check(!policy.Due(80999) && policy.Due(81000));
+policy.Failed(81000);
+Check(policy.Paused && !policy.Due(long.MaxValue));
+policy = new();
+policy.Failed(100);
+policy.SnapshotSucceeded();
+Check(policy.Due(6200) && policy.Polling && !policy.Paused);
+var now = DateTimeOffset.UtcNow;
+var history = new FreshNotifications(now.AddMinutes(-1));
+Check(!history.Accept(10, now.AddMinutes(-2), now));
+Check(!history.Accept(11, now.AddSeconds(-20), now));
+Check(history.Accept(12, now.AddSeconds(-2), now));
+Check(!history.Accept(12, now.AddSeconds(-2), now.AddSeconds(3)));
+Check(history.Accept(12, now.AddSeconds(-1), now)); // reused notification ID
+Check(!new FreshNotifications(now).Accept(12, now.AddSeconds(-1), now));
+
 Check(p.FromToast("Alektor.Notify") == null);
 Check(p.FromToast("Unrelated.Claude") == null);
 Check(p.FromToast("Claude_pzs8sxrjxfjjc!Claude")?.Id == "Claude");

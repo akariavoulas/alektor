@@ -75,7 +75,7 @@ internal static class Program
             Output(item);
         });
         var watcher = new AutomationWatcher(profiles, Report);
-        var notifications = new Notifications(profiles, Report);
+        var notifications = new Notifications(profiles, Report, action => view.BeginInvoke(action));
         var thread = new Thread(() => {
             try { watcher.Run(); }
             catch (Exception ex)
@@ -94,10 +94,11 @@ internal static class Program
             if (!configured) return;
             watcher.Enable(view.Mask);
             notifications.Refresh((view.Mask & 1) != 0, (view.Mask & 2) != 0);
-            view.Permission(notifications.Status, notifications.ErrorCode);
+            view.Permission(notifications.Status, notifications.ErrorCode, notifications.Operation, notifications.Permission);
             if (Environment.TickCount64 - Interlocked.Read(ref watcher.Heartbeat) < 20000)
-                Output(new { notifications.Status, notifications.Permission, Code = notifications.ErrorCode });
+                Output(new { notifications.Status, notifications.Permission, notifications.Operation, Code = notifications.ErrorCode });
         }
+        view.RetryListener += () => { notifications.Retry(); Refresh(); };
         using var timer = new System.Windows.Forms.Timer { Interval = 3000 };
         timer.Tick += (_, _) => Refresh();
         timer.Start();

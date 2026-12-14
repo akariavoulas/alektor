@@ -10,7 +10,8 @@
   "Stop": ["Stop", "Stop generating", "Stop response", "Stop streaming", "Stop task", "Stop agent", "Cancel request", "Διακοπή", "Διακοπή δημιουργίας", "Διακοπή απάντησης"],
   "Allow": ["Allow", "Allow once", "Allow for this session", "Approve", "Approve once", "Να επιτρέπεται", "Να επιτραπεί", "Έγκριση", "Επιτρέπεται"],
   "Deny": ["Deny", "Reject", "Don't allow", "Do not allow", "Άρνηση", "Απόρριψη", "Να μην επιτρέπεται"],
-  "Failed": ["Retry", "Try again", "Task failed", "Something went wrong", "Επανάληψη", "Δοκιμάστε ξανά", "Αποτυχία εργασίας"],
+  "Retry": ["Retry", "Try again", "Επανάληψη", "Δοκιμάστε ξανά", "Δοκίμασε ξανά", "Νέα προσπάθεια"],
+  "Failed": ["Task failed", "Something went wrong", "Response failed", "Error generating response", "Αποτυχία εργασίας", "Αποτυχία απάντησης", "Κάτι πήγε στραβά"],
   "Cancelled": ["Cancelled", "Canceled", "Stopped", "Task cancelled", "Ακυρώθηκε", "Διακόπηκε"],
   "Waiting": ["Waiting for approval", "Approval required", "Permission required", "Waiting for input", "Input required", "Claude needs your input", "Αναμονή για έγκριση", "Απαιτείται έγκριση", "Αναμονή για εισαγωγή"],
   "Complete": ["Task completed", "Task complete", "Task finished", "Response ready", "Response complete", "Claude has finished", "Η εργασία ολοκληρώθηκε", "Η απάντηση είναι έτοιμη"]

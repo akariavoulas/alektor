@@ -7,7 +7,9 @@ const { home, disabled, logStep } = require('./alerts.cjs');
 const executable = path.join(process.env.LOCALAPPDATA || home, 'Programs', 'Alektor', 'Alektor.Sensor.exe');
 const { channelBit } = require('./task-state');
 const { createBroker, listen } = require('./event-broker');
-const statuses = new Set(['identity', 'error', 'Allowed', 'Denied', 'Unspecified', 'listening', 'receiving']);
+const statuses = new Set(['identity', 'error', 'Allowed', 'Denied', 'Unspecified', 'listening', 'receiving',
+  'idle', 'fallback', 'paused', 'polling', 'polled']);
+const listenerSteps = new Set(['current', 'access', 'subscribe', 'read', 'snapshot']);
 const errorCodes = new Set(['ENOENT', 'EACCES', 'EPERM', 'EBUSY', 'EINVAL', 'EADDRINUSE', 'ENOSPC', 'EPIPE', 'MODULE_NOT_FOUND']);
 const safeCode = e => errorCodes.has(e?.code) ? e.code : 'unknown';
 const log = step => logStep('sensor ' + step);
@@ -86,10 +88,15 @@ function supervise({ launch, status, observe, reset, switches = mask, now = Date
           if (permission === undefined) trace('helper ready');
           const state = item.Status;
           const access = ['Allowed', 'Denied', 'Unspecified'].includes(item.Permission) ? item.Permission :
-            ['listening', 'receiving'].includes(state) ? 'Allowed' : state;
+            ['listening', 'receiving', 'polling', 'polled'].includes(state) ? 'Allowed' : state;
           if (access !== permission) trace('permission ' + access);
           permission = access;
-          const detail = state === 'error' && /^0x[A-F0-9]{8}$/.test(item.Code) ? ' ' + item.Code : '';
+          let detail = '';
+          if (typeof item.Code === 'string' && /^0x[A-F0-9]{8}$/.test(item.Code)) {
+            if (state === 'error') detail = ' ' + item.Code;
+            if (['fallback', 'paused'].includes(state) && listenerSteps.has(item.Operation))
+              detail = ' ' + item.Operation + ' ' + item.Code;
+          }
           if (listener !== state + detail) trace('listener ' + state + detail);
           listener = state + detail;
           status(listener);

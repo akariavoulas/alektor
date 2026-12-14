@@ -394,3 +394,81 @@ test('a failed endpoint write reports an error and never reports ready', async (
     assert.ok(error instanceof Error);
   } finally { fs.rmdirSync(endpoint); }
 });
+
+test('Claude Desktop settling ends one live reply once, including a long turn and a second reply', async () => {
+  const f = fixture();
+  await f.at(0, 'unknown');
+  await f.at(3500, 'complete'); // Idle history or a restored window.
+  for (let time = 4000; time <= 28000; time += 1200) await f.at(time, 'running');
+  await f.at(28500, 'settling');
+  await f.at(29400, 'settling');
+  assert.equal(f.calls.length, 0);
+  await f.at(30700, 'complete');
+  await f.at(32900, 'complete');
+  await f.at(36000, 'running');
+  await f.at(38000, 'settling');
+  await f.at(40100, 'complete');
+  assert.deepEqual(f.events, ['event Claude done uia', 'event Claude done uia']);
+  assert.deepEqual(f.calls.map(x => x.event), ['done', 'done']);
+});
+
+test('Claude confirmation rejects cancellation, navigation, provider loss, OFF and ambiguous pauses', async () => {
+  for (const stop of ['cancelled', 'failed', 'lost', 'approval', 'off', 'navigation']) {
+    const f = fixture();
+    await f.at(0, 'running');
+    await f.at(1200, 'settling');
+    if (stop === 'off') { f.set(0); f.set(3); }
+    else if (stop !== 'navigation') await f.at(2200, stop);
+    const scope = stop === 'navigation' ? 'other' : '1';
+    await f.at(3400, 'settling', 42, scope);
+    assert.ok(!f.calls.some(c => c.event === 'done'));
+    if (stop !== 'approval') {
+      await f.at(4200, 'complete', 42, scope);
+      await f.at(6500, 'complete', 42, scope);
+      assert.equal(f.calls.length, 0);
+    }
+  }
+  const f = fixture();
+  await f.at(0, 'running');
+  await f.at(500, 'settling');
+  await f.at(2300, 'running');
+  await f.at(2500, 'settling');
+  await f.at(4700, 'settling'); // A settling sample alone cannot complete.
+  assert.equal(f.calls.length, 0);
+  await f.at(5000, 'complete');
+  assert.equal(f.calls.length, 1);
+  assert.equal(observation({ ...snap('settling'), Process: 'chrome' }), undefined);
+  assert.equal(observation({ ...snap('settling'), App: 'Cowork' }), undefined);
+});
+
+test('Claude end confirmation coalesces a concurrent Windows notification', async () => {
+  const f = fixture();
+  await f.at(0, 'running');
+  await f.at(1000, 'settling');
+  await f.broker.observe({ App: 'Claude', Source: 'toast', State: 'done', Scope: '20' });
+  await f.at(3300, 'complete');
+  await f.at(5500, 'complete');
+  assert.equal(f.calls.length, 1);
+});
+
+test('listener fallback logs only controlled stages and codes, never loses UIA or repeats stable statuses', () => {
+  const traces = [], observed = [], replies = [];
+  const c = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
+  const s = supervise({ launch: () => c, switches: () => 3, reset() {}, trace: line => traces.push(line),
+    status: value => replies.push(value), observe: item => observed.push(item.State) });
+  s.tick();
+  const send = item => c.stdout.write(JSON.stringify(item) + '\n');
+  for (const Status of ['fallback', 'fallback', 'polling', 'polled'])
+    send({ Status, Operation: 'subscribe', Code: '0x800706BE', Permission: 'Allowed' });
+  send({ Status: 'paused', Operation: 'snapshot', Code: '0x803E0105', Permission: 'Allowed' });
+  send(snap('running'));
+  send(snap('settling'));
+  send(snap('complete'));
+  assert.deepEqual(traces, ['helper ready', 'permission Allowed', 'listener fallback subscribe 0x800706BE',
+    'listener polling', 'listener polled', 'listener paused snapshot 0x803E0105']);
+  assert.deepEqual(observed, ['running', 'settling', 'complete']);
+  assert.equal(replies.at(-1), 'paused snapshot 0x803E0105');
+  send({ Status: 'paused', Operation: 'private text', Code: '0x800706BE', Permission: 'Allowed' });
+  assert.doesNotMatch(JSON.stringify({ traces, replies }), /private/);
+  s.close();
+});

@@ -23,7 +23,7 @@ On Linux, use the same commands with `npm`, the .NET 10 SDK, tar, zip, unzip and
 
 Perform these steps locally with the SSL.com YubiKey. Use the complete SHA-1 thumbprint of the signing certificate that starts with **E3A2BF3C**. No private key leaves the hardware. Run each step separately, check the result, and stop on any error. The commands below are instructions only.
 
-For the tray and shortcut fix, rebuild all three files. The helper now contains the shortcut registration code. Do not reuse the previous signed EXE. The example revision below must be higher than the installed package revision. For example, use `2` after `2.6.0.1`.
+The Claude completion and notification fallback fix changes the helper and the profile schema. Rebuild all three files with revision `3` after signed package `2.6.0.2`. This is not a label-only update. Use a higher revision for any later package.
 
 1. Prepare both manifests using the exact Subject from the signing certificate. Use a higher revision (0–65535) for each updated signed identity package under the same release. Changing the publisher changes identity. Windows must already trust the public chain.
 
@@ -32,7 +32,7 @@ $thumb = (Read-Host 'Full signing certificate thumbprint').Replace(' ', '')
 if ($thumb -notmatch '^E3A2BF3C[0-9A-Fa-f]{32}$') { throw 'Check the full thumbprint' }
 $certificate = Get-Item "Cert:\CurrentUser\My\$thumb"
 $env:ALEKTOR_PUBLISHER = $certificate.Subject
-$env:ALEKTOR_REVISION = '1'
+$env:ALEKTOR_REVISION = '3'
 npm.cmd ci --ignore-scripts
 npm.cmd run sensor:prepare
 ```
@@ -66,7 +66,7 @@ signtool.exe sign /sha1 $thumb /fd SHA256 /tr http://ts.ssl.com /td SHA256 dist\
 signtool.exe verify /pa /v dist\Alektor-Setup.exe
 ```
 
-Install the resulting file through the normal Windows UI. The per-user installation registers the package against the helper directory and invokes the helper's consent window. A denied or revoked permission leaves UIA available. A successful subscription alone is insufficient proof of callbacks. Confirm **Live event received**, then confirm classification with an actual supported app. Test upgrade, uninstall and a fresh installation. No step above uploads files, creates a release or changes a download link.
+Install the resulting file through the normal Windows UI. The per-user installation registers the package against the helper directory and invokes the helper's consent window. A denied or revoked permission leaves UIA available. A successful subscription alone is insufficient proof of callbacks. Confirm **Live event received** for the event path or **New notification found** for the periodic fallback, then confirm classification with an actual supported app. The latter tests GetNotificationsAsync and does not prove a NotificationChanged callback. Test upgrade, uninstall and a fresh installation. No step above uploads files, creates a release or changes a download link.
 
 ## Optional label-only profile updates
 

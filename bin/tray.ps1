@@ -48,6 +48,15 @@ function Read-AlektorSensorState([string]$Line) {
         '^shown$' { $script:ShowBy = $null; return }
         '^receiving$' { Set-AlektorSensorState 'Live event received / Ελήφθη ειδοποίηση' $true }
         '^listening$' { Set-AlektorSensorState 'Listening / Ενεργή σύνδεση' $true }
+        '^idle$' { Set-AlektorSensorState 'Idle / Σε αδράνεια' $true }
+        '^polling$' { Set-AlektorSensorState 'Checking recent notifications / Περιοδικός έλεγχος' $true }
+        '^polled$' { Set-AlektorSensorState 'New notification found / Βρέθηκε νέα ειδοποίηση' $true }
+        '^fallback( (current|access|subscribe|read|snapshot) 0x[A-F0-9]{8})?$' {
+            Set-AlektorSensorState ("UIA active, retry pending / Αναμονή" + $Matches[1]) $true
+        }
+        '^paused( (current|access|subscribe|read|snapshot) 0x[A-F0-9]{8})?$' {
+            Set-AlektorSensorState ("UIA only, listener paused / Παύση ειδοποιήσεων" + $Matches[1]) $true
+        }
         '^Allowed$' { Set-AlektorSensorState 'Allowed, idle / Άδεια, σε αδράνεια' $true }
         '^Denied$' { Set-AlektorSensorState 'UIA only — access denied / Άρνηση πρόσβασης' $true }
         '^identity$' { Set-AlektorSensorState 'UIA only — no identity / Χωρίς ταυτότητα' $true }

@@ -4,16 +4,13 @@ using Interop.UIAutomationClient;
 
 namespace Alektor.Sensor;
 
-internal sealed record Observation(string App, string State, string Source = "uia",
-    int Pid = 0, long Window = 0, string Scope = "", string? Url = null, string? Process = null);
-
 // COM subscriptions and queries stay on one windowless MTA thread. Provider callbacks
 // just invalidate the snapshot. No text pattern, keyboard, clipboard or invoke calls.
 internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> report)
 {
     private const TreeScope Subtree = TreeScope.TreeScope_Subtree;
     private const TreeScope Descendants = TreeScope.TreeScope_Descendants;
-    private const int ControlType = 30003, Name = 30005, Enabled = 30010, Offscreen = 30022;
+    private const int ControlType = 30003, Name = 30005, Enabled = 30010, AutomationId = 30011, Offscreen = 30022;
     private const int Button = 50000, Edit = 50004, Status = 50017, Tab = 50019, ListItem = 50007;
     private const int Selected = 30079, Invoke = 20009, SelectionChanged = 20012;
     private const int Value = 30045;
@@ -27,6 +24,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
 
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindow callback, nint state);
     private delegate bool EnumWindow(nint hwnd, nint state);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd, out int pid);
 
@@ -40,6 +38,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         public readonly App? Profile = profile;
         public readonly IUIAutomationElement Root = root;
         public Observation? Last;
+        public ClaudeReply? Reply;
         public long Next, Rescan;
         public int Dirty = 1, Aborted, Completed, Navigation;
         public bool InvokeSubscribed;
@@ -76,7 +75,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         api = new CUIAutomation8();
         if (api is IUIAutomation2 v2) { v2.ConnectionTimeout = 1500; v2.TransactionTimeout = 2000; }
         cache = api.CreateCacheRequest();
-        foreach (var prop in new[] { Name, ControlType, Offscreen }) cache.AddProperty(prop);
+        foreach (var prop in new[] { Name, ControlType, Offscreen, AutomationId, Enabled }) cache.AddProperty(prop);
         var selection = api.CreateCacheRequest();
         selection.AddProperty(ControlType);
         controls = api.CreateOrConditionFromArray([Type(Button), Type(Status)]);
@@ -100,7 +99,8 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
                 try { Inspect(hwnd, surface); }
                 catch { Lost(surface); }
                 surface.Next = now + 350;
-                surface.Rescan = now + (surface.Last?.State is "running" or "approval" ? 1200 :
+                surface.Rescan = now + (surface.Last?.State == "settling" ? 750 :
+                    surface.Last?.State is "running" or "approval" ? 1200 :
                     surface.Last?.State is "ready" or "complete" ? 2200 : 6500);
             }
             Thread.Sleep(mask == 0 ? 500 : 120);
@@ -178,7 +178,8 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
 
     private void Lost(Surface s)
     {
-        if (s.Last is { } last) report(last with { State = "lost", Url = null });
+        if (s.Last is { } last) report(last with { State = "lost", Url = null, Controls = null });
+        s.Reply = null;
         s.Last = null;
     }
 
@@ -212,18 +213,23 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         if (Interlocked.Exchange(ref s.Navigation, 0) != 0 || s.Last?.Scope != scope || s.Last?.App != app.Id)
             Lost(s);
         var buttons = s.Root.FindAllBuildCache(Descendants, controls, cache);
+        bool desktop = app.Id == "Claude" && s.Profile != null;
         bool aborted = Interlocked.Exchange(ref s.Aborted, 0) != 0;
-        var evidence = new Evidence(profiles, app, aborted);
+        var evidence = new Evidence(profiles, app, aborted, browser: s.Profile == null);
         var hint = Interlocked.Exchange(ref s.Completed, 0) != 0;
         for (int i = 0, count = Math.Min(buttons.Length, 512); i < count; ++i)
         {
             var b = buttons.GetElement(i);
             if (b.CachedIsOffscreen != 0) continue;
-            evidence.Include(b.CachedControlType == Button, b.CachedName);
+            evidence.Include(b.CachedControlType == Button, b.CachedName,
+                desktop ? b.CachedAutomationId : null, !desktop || b.CachedIsEnabled != 0);
         }
-        var state = evidence.State;
-        var obs = new Observation(app.Id, state, hint ? "uia5" : "uia", s.Pid, hwnd, scope, url, s.Process);
-        if (obs != s.Last || state is "ready" or "complete" or "running") report(obs);
+        if (desktop && (!IsWindowVisible(hwnd) || Volatile.Read(ref s.Navigation) != 0)) { Lost(s); return; }
+        var state = desktop ? (s.Reply ??= new ClaudeReply()).Update(evidence, Environment.TickCount64, IsIconic(hwnd))
+                            : evidence.State;
+        var obs = new Observation(app.Id, state, hint ? "uia5" : "uia", s.Pid, hwnd, scope, url, s.Process)
+            { Controls = desktop ? evidence.Controls : null };
+        if (obs != s.Last || state is "ready" or "complete" or "running" or "settling") report(obs);
         s.Last = obs;
     }
 }
