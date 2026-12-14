@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const { EventEmitter, once } = require('node:events');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'Alektor26-'));
 Object.assign(process.env, { HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir,
   ALEKTOR_MODE: 'push', ALEKTOR_TOPIC: 'test-only', ALEKTOR_URL: '' });
@@ -299,10 +299,8 @@ test('sensor installation keeps the Claude Code phone route distinct from the ho
   assert.equal(alertBody(cfg, privateAlert(cfg, payload)).click, 'claude://code/session_abc');
 });
 
-test('PowerShell starts and recovers a real broker, reports missing helper, handles an open mutex and redacts stderr', {
-  skip: process.platform !== 'win32' && !process.env.ALEKTOR_TEST_PWSH,
-}, () => {
-  const profile = path.join(dir, 'Test [profile] Δ');
+function trayFixture(name) {
+  const profile = path.join(dir, name, 'Test [profile] Δ');
   const root = path.join(profile, '.alektor');
   const env = { ...process.env, USERPROFILE: profile, HOME: profile, LOCALAPPDATA: profile };
   // Recursive fs.cpSync can corrupt Δ in the destination on Windows Node 22.
@@ -329,6 +327,46 @@ test('PowerShell starts and recovers a real broker, reports missing helper, hand
     else if (active && pipe) console.log('{"Status":"listening","Permission":"Allowed","Text":"private-sample"}');
   });
   `);
+  return { root, env };
+}
+
+test('diagnostics accepts the first Windows UTF-8 preamble and only exact show commands', async () => {
+  const { root, env } = trayFixture('commands');
+  fs.renameSync(path.join(root, 'sensor.js'), path.join(root, 'actual-sensor.js'));
+  const child = spawn(process.execPath, ['test-broker.js'], {
+    env, cwd: root, windowsHide: true, timeout: 10000,
+  });
+  const closed = once(child, 'close');
+  const replies = [];
+  let sent = false;
+  try {
+    for await (const line of require('node:readline').createInterface({ input: child.stdout })) {
+      if (!sent && line === 'listening') {
+        sent = true;
+        // A .NET StreamWriter may flush its UTF-8 BOM before the first WriteLine.
+        child.stdin.write(Buffer.from([0xef, 0xbb, 0xbf]));
+        child.stdin.write('show\r\n');
+      } else if (line === 'shown') {
+        replies.push(line);
+        if (replies.length === 1) child.stdin.write('\uFEFFshow\r\nshow extra\r\nshow\r\n');
+        else child.stdin.end();
+      }
+    }
+  } finally {
+    if (!child.stdin.writableEnded) child.stdin.end();
+  }
+  const [code] = await closed;
+  assert.deepEqual(replies, ['shown', 'shown']);
+  assert.equal(code, 0);
+  const log = fs.readFileSync(path.join(root, 'alektor.log'), 'utf8');
+  assert.equal(log.match(/sensor diagnostics requested/g)?.length, 2);
+  assert.doesNotMatch(log, /show extra|private-sample/);
+});
+
+test('PowerShell starts and recovers a real broker, reports missing helper, handles an open mutex and redacts stderr', {
+  skip: process.platform !== 'win32' && !process.env.ALEKTOR_TEST_PWSH,
+}, () => {
+  const { root, env } = trayFixture('tray');
   const output = execFileSync(process.env.ALEKTOR_TEST_PWSH || 'powershell.exe', ['-NoProfile', '-NonInteractive',
     '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'sensor-tray.ps1'), process.execPath, root],
   { timeout: 35000, encoding: 'utf8', env });

@@ -115,14 +115,25 @@ try {
     $script:StartupDeadline = [DateTime]::UtcNow.AddSeconds(10)
     Confirm-AlektorStartup
     if ($script:StartupSignal -or $script:Dialog) { throw 'Healthy startup not acknowledged' }
-    Show-AlektorSensor
-    if (!$script:ShowBy -or $script:Dialog) { throw 'Missing diagnostics request' }
-    $Deadline = [DateTime]::UtcNow.AddSeconds(5)
-    while ($script:ShowBy -and [DateTime]::UtcNow -lt $Deadline) {
-        Start-Sleep -Milliseconds 50
-        Update-AlektorSensor
+    # Check first open and reopen on the same live broker, using the tray's deadline.
+    foreach ($Round in 1,2) {
+        Show-AlektorSensor
+        if (!$script:ShowBy -or $script:Dialog) { throw 'Missing diagnostics request' }
+        while ($script:ShowBy -and [DateTime]::UtcNow -lt $script:ShowBy) {
+            Start-Sleep -Milliseconds 50
+            Update-AlektorSensor
+        }
+        if ($script:ShowBy) {
+            $Entries = [IO.File]::ReadAllText($Log)
+            if ([regex]::Matches($Entries, 'sensor diagnostics requested').Count -lt $Round) {
+                throw "Broker did not receive diagnostics request $Round"
+            }
+            if ([regex]::Matches($Entries, 'sensor diagnostics shown').Count -lt $Round) {
+                throw "Helper did not acknowledge diagnostics request $Round"
+            }
+            throw "Tray did not receive diagnostics acknowledgment $Round"
+        }
     }
-    if ($script:ShowBy) { throw 'Helper never acknowledged diagnostics' }
     Stop-AlektorBroker
     if ([IO.File]::Exists($Pipe)) { throw 'Broker failed to remove endpoint' }
     $script:RestartAt = [DateTime]::MinValue

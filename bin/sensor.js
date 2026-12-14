@@ -171,7 +171,7 @@ function start(launch = launchHelper) {
   const supervisor = supervise({
     launch,
     status(value, reason) { current = reason || value; publish(); },
-    shown: () => { write('shown'); refreshHooks(); },
+    shown: () => { write('shown'); log('diagnostics shown'); refreshHooks(); },
     observe: item => broker.observe(item).catch(() => log('event handling failed')),
     reset: broker.reset, trace: log,
   });
@@ -192,8 +192,17 @@ function start(launch = launchHelper) {
     try { server = listen(broker.decide, undefined, report); }
     catch (error) { report(error); }
   }
-  const commands = readline.createInterface({ input: process.stdin });
-  commands.on('line', line => { if (line === 'show') supervisor.send('show'); });
+  const commands = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let firstLine = true;
+  commands.on('line', line => {
+    // Windows PowerShell 5.1's redirected StreamWriter can emit a UTF-8 BOM.
+    // Only the start of the stream may have a preamble.
+    if (firstLine && line.startsWith('\uFEFF')) line = line.slice(1);
+    firstLine = false;
+    if (line !== 'show') return;
+    log('diagnostics requested');
+    supervisor.send('show');
+  });
   const timer = setInterval(supervisor.tick, 500);
   // A separate heartbeat covers a stalled broker, including helper restart backoff.
   const heartbeat = setInterval(publish, 5000);
