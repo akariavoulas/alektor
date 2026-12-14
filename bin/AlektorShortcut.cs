@@ -32,6 +32,26 @@ public static class AlektorShortcut {
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern void SHChangeNotify(uint action, uint flags, string item, IntPtr unused);
 
+    [DllImport("shell32.dll")]
+    static extern int SHGetPropertyStoreForWindow(IntPtr window, ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out IPropertyStore store);
+
+    // Packaged and hosted windows may publish their own AppUserModelID.
+    // Read just that one property. Never create or change a window property.
+    public static string WindowAppId(IntPtr window) {
+        var iid = typeof(IPropertyStore).GUID;
+        IPropertyStore store;
+        if (SHGetPropertyStoreForWindow(window, ref iid, out store) != 0 || store == null) return "";
+        try {
+            var key = new PropertyKey { Format = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Id = 5 };
+            PropVariant value;
+            store.GetValue(ref key, out value);
+            try {
+                return value.Type == 31 ? Marshal.PtrToStringUni(value.Text) ?? "" : "";
+            } finally { PropVariantClear(ref value); }
+        } finally { Marshal.ReleaseComObject(store); }
+    }
+
     public static bool Check(string file, bool repair) {
         var shellLink = Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046"), true);
         if (shellLink == null) return false;

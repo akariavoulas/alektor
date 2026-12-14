@@ -22,6 +22,7 @@ const { removeInstalledFiles, installSelf, setup, switchChannel, claudeDiagnosti
 const { playSound, desktopPopup, desktopInstall, activate } = require('./desktop');
 const crypto = require('node:crypto');
 const broker = require('./event-broker');
+const { Hooks } = require('./agent-profiles.json');
 const { apps, identity, conversation } = require('./task-state');
 const VERSION = '2.6.0';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
@@ -110,7 +111,9 @@ function background(command, payload) {
 // Sensor installs also redact the hook/MCP event when it wins correlation.
 // A URL for the local desktop must never become an implicit phone destination.
 function privateAlert(cfg, p) {
-  const app = p.app || (p.target.app === 'Code' || p.target.app === 'Code - Insiders' ? 'VS Code' : p.target.app);
+  let app = p.app || (p.target.app === 'Code' || p.target.app === 'Code - Insiders' ? 'VS Code' : p.target.app);
+  if (p.source === 'hook' && Object.hasOwn(Hooks, p.kind) && !['VS Code', 'Windsurf', 'Cursor', 'Zed'].includes(app))
+    app = ['codex', 'codex-hook'].includes(p.kind) ? 'Codex' : Hooks[p.kind];
   const event = p.event === 'approval' ? 'approval' : 'done';
   const agent = p.kind === 'claude' ? 'Claude' : ['codex', 'codex-hook'].includes(p.kind) ? 'Codex' : app;
   const fallback = agent === 'Claude' && p.channel === 'code' ? 'claude://code' :
@@ -177,8 +180,10 @@ async function readStdin() {
 async function hook(kind, raw) {
   if (disabled('code') || loadConfig().mode === 'off') return;
   let input;
-  try { input = JSON.parse((kind === 'codex' ? raw : await readStdin()) || '{}'); } catch { return; }
-  if (['claude', 'codex', 'codex-hook', 'gemini'].includes(kind)) observe(kind);
+  if (['opencode', 'amp', 'aider'].includes(kind)) input = {};
+  else try { input = JSON.parse((kind === 'codex' ? raw : await readStdin()) || '{}'); } catch { return; }
+  if (!input || typeof input !== 'object') return;
+  if (Object.hasOwn(Hooks, kind)) observe(kind);
   let p;
   if (kind === 'claude') {
     p = claudeEvent(input, loadConfig());
@@ -193,8 +198,12 @@ async function hook(kind, raw) {
       p = { event: 'approval', message: Array.isArray(what) ? what.join(' ') : what };
     } else if (input.hook_event_name === 'Stop') p = { event: 'done' };
   } else if (kind === 'gemini') {
-    if (input.hook_event_name === 'Notification') p = { event: 'approval', message: input.message };
+    if (input.hook_event_name === 'Notification' && (!input.notification_type || input.notification_type === 'ToolPermission'))
+      p = { event: 'approval', message: input.message };
     else if (['AfterAgent', 'Stop'].includes(input.hook_event_name)) p = { event: 'done' };
+  } else if (Object.hasOwn(Hooks, kind)) {
+    const event = require('./cli-adapters').classify(kind, input, raw);
+    if (event) p = { event };
   } else {
     const approval = /permission|approval|confirm|input/i.test(input.hook_event_name || input.notification_type)
       || /permission_prompt/i.test(JSON.stringify(input));
@@ -202,7 +211,9 @@ async function hook(kind, raw) {
   }
   if (p) {
     p.message = p.message ? String(p.message).slice(0, 301) : undefined;
-    const dest = target(input, kind);
+    // Additional adapters never forward host messages, commands or paths.
+    const extra = ['amp', 'opencode', 'copilot', 'aider', 'qwen'].includes(kind);
+    const dest = target(extra ? {} : input, kind === 'copilot' ? 'Copilot CLI' : kind);
     background('_deliver', { ...p, channel: 'code', target: dest, source: 'hook', kind,
       id: identity(input, dest), pid: input.window_pid || input.vscode_pid, subagent: !!input.agent_id });
   }
@@ -359,7 +370,7 @@ function parseFlags(args) {
 const HELP = `alektor ${VERSION} — wake the human when the AI agent is done or needs approval
 
 Usage:
-  alektor setup [chat|claude|codex|gemini|mcp|all]  Install + hook into your agents (default: all)
+  alektor setup [chat|claude|codex|gemini|qwen|copilot|aider|opencode|amp|mcp|all]  Install + hook into your agents (default: all)
   alektor uninstall                  Remove Alektor hooks, MCP entries and shortcuts
   alektor project-hooks [--test]     Write cloud Claude hooks here or test HTTPS delivery
   alektor doctor [--no-test]         Inspect integrations, optionally skip delivery tests

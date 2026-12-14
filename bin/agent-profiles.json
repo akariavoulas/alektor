@@ -1,0 +1,139 @@
+{
+  "Browsers": {
+    "chrome": "Chrome", "msedge": "Edge", "brave": "Brave", "opera": "Opera",
+    "vivaldi": "Vivaldi", "Arc": "Arc", "firefox": "Firefox"
+  },
+  "Packages": {
+    "OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0": "ChatGPT",
+    "OpenAI.Codex_2p2nqsd0c76g0": "Codex",
+    "OpenAI.CodexBeta_2p2nqsd0c76g0": "Codex",
+    "Microsoft.Copilot_8wekyb3d8bbwe": "Copilot"
+  },
+  "Hooks": {
+    "claude": "Claude Code", "codex": "Codex CLI", "codex-hook": "Codex permissions",
+    "gemini": "Gemini CLI", "copilot": "GitHub Copilot CLI", "qwen": "Qwen Code",
+    "aider": "Aider", "opencode": "OpenCode", "amp": "Amp"
+  },
+  "Stop": ["Stop generating", "Stop response", "Stop streaming", "Stop generating response", "Stop answering", "Διακοπή δημιουργίας", "Διακοπή απάντησης", "Διακοπή δημιουργίας απάντησης", "Διακοπή παραγωγής", "Σταμάτημα απάντησης"],
+  "Send": ["Send", "Send message", "Send prompt", "Submit", "Αποστολή", "Αποστολή μηνύματος", "Αποστολή προτροπής", "Υποβολή"],
+  "Approve": ["Allow", "Approve", "Allow once", "Always allow", "Approve once", "Allow for this session", "Confirm", "Έγκριση", "Επιβεβαίωση", "Να επιτρέπεται", "Να επιτραπεί", "Να επιτραπεί μία φορά", "Επιτρέπεται", "Αποδοχή"],
+  "Generating": ["Generating", "Generating response", "Working on task", "Δημιουργία απάντησης", "Εκτέλεση εργασίας"],
+  "Agents": [
+    {
+      "Id": "ChatGPT", "Channel": "chat", "Home": "https://chatgpt.com/",
+      "Processes": ["ChatGPT", "ChatGPT-Desktop", "ChatGPT.Desktop", "OpenAI.ChatGPT-Desktop"], "Sites": ["chatgpt.com", "www.chatgpt.com", "chat.openai.com"],
+      "Stop": ["Stop", "Stop generating answer", "Stop message", "Διακοπή μηνύματος", "Διακοπή", "Σταμάτημα", "Σταμάτα", "Διακοπή απόκρισης", "Διακοπή ροής"],
+      "Send": ["Send a message", "Start voice mode", "Use voice mode", "Voice mode", "Use voice", "Start voice chat", "Dictate", "Έναρξη φωνητικής λειτουργίας", "Χρήση φωνητικής λειτουργίας", "Φωνητική λειτουργία", "Χρήση φωνής", "Φωνή", "Έναρξη φωνητικής συνομιλίας", "Υπαγόρευση"],
+      "Approve": ["Confirm action", "Επιβεβαίωση ενέργειας"]
+    },
+    {
+      "Id": "Codex", "Channel": "code", "Home": "https://chatgpt.com/codex",
+      "Processes": ["Codex", "Codex-Desktop", "OpenAI.Codex", "CodexBeta"], "Sites": ["chatgpt.com/codex", "chatgpt.com/local", "www.chatgpt.com/codex", "www.chatgpt.com/local", "codex.openai.com"],
+      "Stop": ["Stop", "Stop task", "Stop agent", "Stop turn", "Cancel task", "Interrupt", "Διακοπή", "Διακοπή εργασίας", "Ακύρωση εργασίας"],
+      "Send": ["Queue", "Send follow-up", "Start task", "Υποβολή εργασίας", "Έναρξη εργασίας"],
+      "Approve": ["Approve command", "Allow command", "Yes, proceed", "Έγκριση εντολής", "Ναι, συνέχισε"]
+    },
+    {
+      "Id": "Claude web", "Channel": "chat", "Home": "https://claude.ai/", "Processes": [], "Sites": ["claude.ai"],
+      "Stop": ["Stop", "Διακοπή"], "Send": ["Send reply", "Αποστολή απάντησης"], "Approve": ["Allow always", "Να επιτρέπεται πάντα"]
+    },
+    {
+      "Id": "Claude Code web", "Channel": "code", "Home": "https://claude.ai/code", "Processes": [], "Sites": ["claude.ai/code"],
+      "Stop": ["Stop task", "Διακοπή εργασίας"], "Send": ["Send instruction", "Αποστολή οδηγίας"], "Approve": ["Allow tool", "Έγκριση εργαλείου"]
+    },
+    {
+      "Id": "Gemini", "Channel": "chat", "Home": "https://gemini.google.com/app", "Processes": [], "Sites": ["gemini.google.com"],
+      "Stop": ["Stop", "Stop generating a response", "Διακοπή", "Διακοπή παραγωγής απάντησης"], "Send": ["Send request", "Αποστολή αιτήματος"], "Approve": ["Confirm request", "Επιβεβαίωση αιτήματος"]
+    },
+    {
+      "Id": "AI Studio", "Channel": "chat", "Home": "https://aistudio.google.com/", "Processes": [], "Sites": ["aistudio.google.com"],
+      "Stop": ["Stop", "Stop run", "Διακοπή", "Διακοπή εκτέλεσης"], "Send": ["Run", "Run prompt", "Εκτέλεση"], "Approve": ["Approve tool call", "Έγκριση κλήσης εργαλείου"]
+    },
+    {
+      "Id": "Copilot", "Channel": "chat", "Home": "https://copilot.microsoft.com/", "Processes": ["Copilot", "Microsoft.Copilot"], "Sites": ["copilot.microsoft.com"],
+      "Stop": ["Stop", "Stop responding", "Διακοπή", "Διακοπή απόκρισης"], "Send": ["Submit prompt", "Υποβολή προτροπής"], "Approve": ["Allow access", "Να επιτραπεί η πρόσβαση"]
+    },
+    {
+      "Id": "M365 Copilot", "Channel": "chat", "Home": "https://m365.cloud.microsoft/chat", "Processes": [], "Sites": ["m365.cloud.microsoft/chat", "m365.cloud.microsoft/copilot", "m365copilot.com", "www.microsoft365.com/chat", "www.microsoft365.com/copilot"],
+      "Stop": ["Stop", "Stop responding", "Διακοπή"], "Send": ["Submit prompt", "Υποβολή προτροπής"], "Approve": ["Allow access", "Να επιτραπεί η πρόσβαση"]
+    },
+    {
+      "Id": "Perplexity", "Channel": "chat", "Home": "https://www.perplexity.ai/", "Processes": ["Perplexity"], "Sites": ["perplexity.ai", "www.perplexity.ai"],
+      "Stop": ["Stop", "Stop search", "Διακοπή", "Διακοπή αναζήτησης"], "Send": ["Ask", "Ask follow-up", "Ερώτηση"], "Approve": ["Confirm action", "Επιβεβαίωση ενέργειας"]
+    },
+    {
+      "Id": "Grok", "Channel": "chat", "Home": "https://grok.com/", "Processes": [], "Sites": ["grok.com", "x.com/i/grok"],
+      "Stop": ["Stop", "Stop thinking", "Διακοπή", "Διακοπή σκέψης"], "Send": ["Send query", "Αποστολή ερωτήματος"], "Approve": ["Allow tool", "Έγκριση εργαλείου"]
+    },
+    {
+      "Id": "DeepSeek", "Channel": "chat", "Home": "https://chat.deepseek.com/", "Processes": [], "Sites": ["chat.deepseek.com"],
+      "Stop": ["Stop", "Stop generation", "Διακοπή"], "Send": ["Send question", "Αποστολή ερώτησης"], "Approve": ["Confirm action", "Επιβεβαίωση ενέργειας"]
+    },
+    {
+      "Id": "Le Chat", "Channel": "chat", "Home": "https://chat.mistral.ai/", "Processes": [], "Sites": ["chat.mistral.ai"],
+      "Stop": ["Stop", "Stop generation", "Διακοπή"], "Send": ["Ask", "Ερώτηση"], "Approve": ["Allow tool", "Έγκριση εργαλείου"]
+    },
+    {
+      "Id": "Meta AI", "Channel": "chat", "Home": "https://www.meta.ai/", "Processes": [], "Sites": ["meta.ai", "www.meta.ai"],
+      "Stop": ["Stop", "Stop responding", "Διακοπή"], "Send": ["Ask Meta AI", "Ρωτήστε το Meta AI"], "Approve": ["Confirm action", "Επιβεβαίωση ενέργειας"]
+    },
+    {
+      "Id": "Manus", "Channel": "code", "Home": "https://manus.im/", "Processes": [], "Sites": ["manus.im", "www.manus.im"],
+      "Stop": ["Stop", "Stop task", "Διακοπή", "Διακοπή εργασίας"], "Send": ["Start task", "Έναρξη εργασίας"], "Approve": ["Take over", "Ανάληψη ελέγχου"]
+    },
+    {
+      "Id": "GitHub Copilot", "Channel": "code", "Home": "https://github.com/copilot", "Processes": [], "Sites": ["github.com/copilot", "github.com/agents"],
+      "Stop": ["Stop", "Stop task", "Stop agent", "Διακοπή", "Διακοπή εργασίας"], "Send": ["Send now", "Send request", "Αποστολή αιτήματος"], "Approve": ["Approve and run", "Έγκριση και εκτέλεση"]
+    },
+    {
+      "Id": "Jules", "Channel": "code", "Home": "https://jules.google/", "Processes": [], "Sites": ["jules.google", "jules.google.com"],
+      "Stop": ["Stop task", "Stop", "Διακοπή εργασίας", "Διακοπή"], "Send": ["Start task", "Έναρξη εργασίας"], "Approve": ["Approve plan", "Έγκριση σχεδίου"]
+    },
+    {
+      "Id": "Lovable", "Channel": "code", "Home": "https://lovable.dev/", "Processes": [], "Sites": ["lovable.dev", "www.lovable.dev"],
+      "Stop": ["Stop", "Stop editing", "Διακοπή", "Διακοπή επεξεργασίας"], "Send": ["Send request", "Αποστολή αιτήματος"], "Approve": ["Implement plan", "Υλοποίηση σχεδίου"]
+    },
+    {
+      "Id": "Bolt", "Channel": "code", "Home": "https://bolt.new/", "Processes": [], "Sites": ["bolt.new"],
+      "Stop": ["Stop", "Stop agent", "Διακοπή"], "Send": ["Send request", "Αποστολή αιτήματος"], "Approve": ["Approve changes", "Έγκριση αλλαγών"]
+    },
+    {
+      "Id": "v0", "Channel": "code", "Home": "https://v0.app/", "Processes": [], "Sites": ["v0.app", "v0.dev"],
+      "Stop": ["Stop", "Stop generation", "Διακοπή"], "Send": ["Send request", "Αποστολή αιτήματος"], "Approve": ["Confirm action", "Επιβεβαίωση ενέργειας"]
+    },
+    {
+      "Id": "Replit Agent", "Channel": "code", "Home": "https://replit.com/", "Processes": [], "Sites": ["replit.com"],
+      "Stop": ["Stop agent", "Stop task", "Διακοπή εργασίας"], "Send": ["Send request", "Αποστολή αιτήματος"], "Approve": ["Approve plan", "Έγκριση σχεδίου"]
+    },
+    {
+      "Id": "Cursor", "Channel": "code", "Home": "https://cursor.com/", "Processes": ["Cursor"], "Sites": [],
+      "Stop": ["Stop agent", "Cancel request", "Stop generation", "Ακύρωση αιτήματος"], "Send": ["Send request", "Αποστολή αιτήματος"], "Approve": ["Run command", "Εκτέλεση εντολής"]
+    },
+    {
+      "Id": "Windsurf", "Channel": "code", "Home": "https://windsurf.com/", "Processes": ["Windsurf", "Windsurf - Next"], "Sites": [],
+      "Stop": ["Stop Cascade", "Stop agent", "Cancel request", "Ακύρωση αιτήματος"], "Send": ["Send to Cascade", "Αποστολή στο Cascade"], "Approve": ["Accept changes", "Αποδοχή αλλαγών"]
+    },
+    {
+      "Id": "VS Code", "Channel": "code", "Home": "https://code.visualstudio.com/", "Processes": ["Code", "Code - Insiders"], "Sites": [],
+      "Stop": ["Cancel request", "Stop request", "Stop agent", "Stop chat request", "Cancel generation", "Cancel (Escape)", "Stop (Escape)", "Cancel chat request", "Cancel request (Escape)", "Διακοπή (Escape)", "Ακύρωση αιτήματος", "Διακοπή αιτήματος"],
+      "Send": ["Send request", "Submit request", "Send chat request", "Send (Enter)", "Send Request (Enter)", "Αποστολή (Enter)", "Αποστολή αιτήματος", "Υποβολή αιτήματος"],
+      "Approve": ["Allow tool", "Approve command", "Accept changes", "Έγκριση εντολής", "Αποδοχή αλλαγών"]
+    },
+    {
+      "Id": "JetBrains", "Channel": "code", "Home": "https://www.jetbrains.com/ai/", "Processes": ["idea64", "pycharm64", "webstorm64", "rider64", "clion64", "goland64", "phpstorm64", "rubymine64", "datagrip64", "studio64", "rustrover64"], "Sites": [],
+      "Stop": ["Stop agent", "Cancel request", "Stop generation", "Ακύρωση αιτήματος"], "Send": ["Send request", "Αποστολή αιτήματος"], "Approve": ["Approve command", "Έγκριση εντολής"]
+    },
+    {
+      "Id": "Zed", "Channel": "code", "Home": "https://zed.dev/", "Processes": ["zed", "Zed-Preview"], "Sites": [],
+      "Stop": ["Stop agent", "Cancel request", "Ακύρωση αιτήματος"], "Send": ["Send request", "Αποστολή αιτήματος"], "Approve": ["Allow tool", "Έγκριση εργαλείου"]
+    },
+    {
+      "Id": "Warp", "Channel": "code", "Home": "https://www.warp.dev/", "Processes": ["Warp", "WarpTerminal"], "Sites": [],
+      "Stop": ["Stop agent", "Cancel request", "Ακύρωση αιτήματος"], "Send": ["Send request", "Αποστολή αιτήματος"], "Approve": ["Approve command", "Έγκριση εντολής"]
+    },
+    {
+      "Id": "Other AI", "Channel": "chat", "Home": "", "Processes": [], "Sites": [],
+      "Stop": [], "Send": [], "Approve": []
+    }
+  ]
+}

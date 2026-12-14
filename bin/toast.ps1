@@ -47,6 +47,13 @@ function Initialize-AlektorWindow {
 using System;
 using System.Runtime.InteropServices;
 public static class AlektorWindow {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+  static extern int GetPackageFamilyName(IntPtr process, ref int length, System.Text.StringBuilder family);
+  public static string Package(System.Diagnostics.Process process) {
+    var family = new System.Text.StringBuilder(256);
+    int length = family.Capacity;
+    return GetPackageFamilyName(process.Handle, ref length, family) == 0 ? family.ToString() : "";
+  }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
@@ -165,8 +172,16 @@ function Get-AlektorSensorWindow($Target) {
     [void][AlektorWindow]::GetWindowThreadProcessId($Handle, [ref]$OwnerId)
     if (!$OwnerId -or $OwnerId -ne $Target.pid) { return }
     $Owner = Get-Process -Id $OwnerId -ErrorAction SilentlyContinue
-    if (!$Owner -or $Owner.SessionId -ne $Session -or $Owner.ProcessName -ne $Target.process) { return }
-    if ($Owner.ProcessName -notin @('Claude','ChatGPT','Codex','Code','Code - Insiders','Cursor','chrome','msedge')) { return }
+    if (!$Owner -or $Owner.SessionId -ne $Session) { return }
+    $Catalog = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'agent-profiles.json') | ConvertFrom-Json
+    if ($Target.process -eq 'Packaged') {
+        $Family = [AlektorWindow]::Package($Owner)
+        if ($Family -and $Catalog.Packages.$Family -eq $Target.app) { return $Handle }
+        return
+    }
+    if ($Owner.ProcessName -ne $Target.process) { return }
+    $Known = @('Claude', 'ApplicationFrameHost') + @($Catalog.Agents.Processes) + @($Catalog.Browsers.PSObject.Properties.Name)
+    if ($Owner.ProcessName -notin $Known) { return }
     return $Handle
 }
 

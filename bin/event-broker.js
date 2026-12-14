@@ -4,7 +4,7 @@ const path = require('node:path');
 const net = require('node:net');
 const { randomBytes } = require('node:crypto');
 const { home } = require('./alerts.cjs');
-const { Tasks, Correlation, apps, channelBit, observation } = require('./task-state');
+const { Tasks, Correlation, apps, browsers, channelBit, observation } = require('./task-state');
 
 const endpoint = path.join(home, 'sensor-pipe');
 const pipe = nonce => '\\\\.\\pipe\\Alektor-' + nonce;
@@ -101,7 +101,7 @@ function createBroker({ switches, config, deliver, diagnostic, now = Date.now })
   function decide(event, count = tasks.count(event.app)) {
     if (!(switches() & channelBit(event.app))) return false;
     if (!correlation.accept(event, now(), count)) return false;
-    diagnostic(['event', event.app.replace(' ', '_'), event.event, event.source].join(' '));
+    diagnostic(['event', event.app.replaceAll(' ', '_'), event.event, event.source].join(' '));
     return true;
   }
   async function observe(raw) {
@@ -115,7 +115,7 @@ function createBroker({ switches, config, deliver, diagnostic, now = Date.now })
       }
     } else {
       // A toast has no originating HWND. Bind it only to an unambiguous desktop window.
-      const matches = [...windows.values()].filter(w => w.app === o.app && !['chrome', 'msedge'].includes(w.process));
+      const matches = [...windows.values()].filter(w => w.app === o.app && !browsers.includes(w.process));
       if (matches.length === 1) {
         const { pid, hwnd, process } = matches[0];
         Object.assign(o.target, { pid, hwnd, process });

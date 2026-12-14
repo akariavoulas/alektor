@@ -13,7 +13,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "node test/test.js && node --test --test-concurrency=1 test/v2.test.js test/v21.test.js test/v22.test.js test/v23.test.js test/v24.test.js test/v25.test.js test/v26.test.js",
+    "test": "node test/test.js && node --test --test-concurrency=1 test/v2.test.js test/v21.test.js test/v22.test.js test/v23.test.js test/v24.test.js test/v25.test.js test/v26.test.js test/v264.test.js",
     "build": "node installer/build.js",
     "sensor:prepare": "node installer/sensor-build.js",
     "sensor:pack": "node installer/build.js --prepared",

@@ -46,6 +46,7 @@ function claudeProfiles(platform, base = configBase(platform)) {
 }
 
 const binaries = {
+  Aider: 'aider', OpenCode: 'opencode', Amp: 'amp',
   'Claude Code': 'claude', [codex]: 'codex', [gemini]: 'gemini', Cursor: 'cursor', Windsurf: 'windsurf',
   'Grok Build': 'grok', 'Copilot CLI': 'copilot', [vscode]: 'code', 'VS Code Insiders': 'code-insiders',
   VSCodium: 'codium', 'Qwen Code': 'qwen', Antigravity: 'antigravity', Kiro: 'kiro', Zed: 'zed',
@@ -110,6 +111,21 @@ function discover(platform = process.platform) {
   const geminiRoot = join(env.GEMINI_CLI_HOME || user, '.gemini');
   hook(gemini, geminiRoot, 'gemini', ['Notification', 'AfterAgent']);
   if (hooks.at(-1).found) client(gemini, join(geminiRoot, 'settings.json'));
+
+  hook('Qwen Code', join(user, '.qwen'), 'qwen', ['Stop', 'PermissionRequest']);
+  const config = env.XDG_CONFIG_HOME || join(user, '.config');
+  const copilot = env.COPILOT_HOME || join(user, '.copilot');
+  const aider = join(user, '.aider.conf.yml');
+  const adapters = [];
+  function adapter(name, kind, file, marker) {
+    adapters.push({ name, kind, file, found: fs.existsSync(marker) || app(name) });
+  }
+  adapter('Copilot CLI', 'copilot', join(copilot, 'hooks/alektor.json'), copilot);
+  adapter('Aider', 'aider', aider, fs.existsSync(aider) ? aider : join(user, '.aider'));
+  for (const [name, kind] of [['OpenCode', 'opencode'], ['Amp', 'amp']]) {
+    const dir = join(config, kind);
+    adapter(name, kind, join(dir, 'plugins/alektor.js'), dir);
+  }
 
   function known(name, folder, dir, file, key, extra) {
     if (fs.existsSync(dir) || app(name, folder)) client(name, join(dir, file), key, extra);
@@ -180,6 +196,6 @@ function discover(platform = process.platform) {
       }
     }
   }
-  return { hooks, clients, profiles, hasDesktop };
+  return { hooks, adapters, clients, profiles, hasDesktop };
 }
 module.exports = { claudeProfiles, discover, desktop, codex };

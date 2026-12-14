@@ -10,7 +10,7 @@ Free · Open source (MIT) · Signed Windows installer · Built by [Andreas Karia
 >
 > **Privacy:** phone alerts are delivered through [ntfy](https://ntfy.sh). The ntfy server sees the alert title, text and link. For confidential work use your own private ntfy server (Settings → ntfyServer).
 
-**Wake the human.** Hear five soft beeps and get a desktop notification when your AI agent needs you. Your phone gets two urgent [ntfy](https://ntfy.sh) alerts one second apart for approval, or one high-priority alert when a task finishes. Alektor never checks whether the window has focus.
+**Wake the human.** Hear five soft beeps and get a desktop notification when your AI agent needs you. Your phone gets two urgent [ntfy](https://ntfy.sh) alerts one second apart for approval, or one high-priority alert when a task finishes. Alerts can arrive while you work in another window.
 
 **Ελληνικά** · Ο Αλέκτωρ σε ειδοποιεί με ήχο και στο κινητό, ακόμη κι αν κοιτάς το παράθυρο του agent. Δύο επείγουσες ειδοποιήσεις με διαφορά ενός δευτερολέπτου για έγκριση, μία για ολοκλήρωση. Όταν υπάρχει σύνδεσμος, πάτησε την ειδοποίηση για να ανοίξεις την εργασία.
 
@@ -34,16 +34,47 @@ Setup finds supported local agents, backs up their settings, configures hooks an
 
 **Στο κινητό** · Εγκατάστησε το ntfy, πάτησε **+** και βάλε το μυστικό topic που δείχνει η εγκατάσταση. Επίτρεψε ήχο και ειδοποιήσεις στην οθόνη κλειδώματος. Πάτησε OK για δοκιμή. Η συνδρομή στο κινητό και τυχόν εγκρίσεις της εφαρμογής ανήκουν στον χρήστη.
 
+## Supported agents in the Windows 2.6.0.4 test build
+
+This is a draft. The download links above still point to the published release. **Laptop** means the owner saw a real alert with 2.6.0.3. **Simulated** means the new code was exercised with synthetic controls or host events. Every simulated surface is experimental, including the Store version of ChatGPT. A profile cannot guarantee that a given version of an app exposes those controls.
+
+| Agent or surface | Source and switch | Done | Approval or input | Evidence |
+|---|---|---|---|---|
+| Claude Desktop Chat | App · Chat | Yes | Paired controls or waiting status | Laptop for completion, simulated for prompts |
+| Claude Code in VS Code | Hook · Code | Yes | Yes | Laptop for hook alerts, simulated event cases |
+| Cowork | App · Chat | Explicit status or Send after running | Paired controls or waiting status | Simulated |
+| ChatGPT, Microsoft Copilot, Perplexity | App or browser · Chat | Yes | Yes | Simulated |
+| OpenAI Codex | App or browser · Code | Yes | Yes | Simulated |
+| Claude.ai, Gemini, Google AI Studio, Microsoft 365 Copilot, Grok, DeepSeek, Mistral Le Chat, Meta AI | Browser · Chat | Yes | Yes | Simulated |
+| Claude.ai Code, Manus, GitHub Copilot, Jules, Lovable, Bolt.new, v0, Replit Agent | Browser · Code | Yes | Yes | Simulated |
+| Cursor, Windsurf, VS Code and Insiders, JetBrains IDEs, Zed, Warp | App · Code | Yes | Yes | Simulated, depends on accessible controls |
+| Claude Code, Codex CLI, Gemini CLI, GitHub Copilot CLI, Qwen Code | Hook or notify · Code | Yes | Yes | Simulated host input, subject to host support and trust |
+| OpenCode, Amp | Local plugin · Code | Yes | Yes | Simulated plugin events |
+| Aider | Notification command · Code | No separate event | Ready for input | Simulated |
+| Other AI | Visible page or foreground app · Chat | Strict controls only | No | Simulated |
+
+**Visible tabs.** The helper checks the selected tab of each non-minimized Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Arc or Firefox window where Windows UI Automation exposes a usable address and document. No extension, browser restart or accessibility flag is required. Each window is tracked separately, including windows from different browser profiles. The browser may hide its address or controls. Hidden tabs, minimized windows, very short responses, navigation within a single page and remote runs without local UI can lead to missing or incorrect alerts. The sensor does not switch tabs. A taskbar pin alone provides no signal.
+
+**Routing.** `chatgpt.com/codex` and `chatgpt.com/local` use **Code**. Regular `chatgpt.com` uses **Chat**. `claude.ai/code` uses **Code**. `github.com/copilot`, `github.com/agents` and `x.com/i/grok` have explicit path boundaries. See the [complete domain and process list](bin/agent-profiles.json). The helper matches exact hosts and fixed route prefixes locally. It discards the address and never sends it to the broker. Desktop ChatGPT and Codex can be recognized by process, Windows package family or AppUserModelID, including a packaged child of a Windows frame. A Chromium window class alone cannot identify an app.
+
+**How detection works.** For the new profiles Alektor watches for a Stop or generation control, then waits for about two seconds of consistent observations on the same live surface. A Retry button alone does not mean failure. A new enabled approval control or input status during a task raises one event. By default one approval event requests two urgent phone pushes. A detected stop click, cancellation, failure, window loss or tab change interrupts the turn. Unexposed stop clicks and long streaming pauses can still cause false alerts. Unknown surfaces require an explicit control such as **Stop generating** or **Διακοπή απάντησης** followed by the return of Send. A generic **Stop** or **Διακοπή** is insufficient. A newly seen unknown desktop app must be in the foreground.
+
+**Editors.** VS Code uses one shared window profile for controls that GitHub Copilot Chat / agent, Codex, Claude Code, Cline, Roo Code or Continue expose. JetBrains AI Assistant and Junie likewise share the IDE profile. The sensor cannot reliably identify individual extensions, separate multiple panes of the same editor or see inaccessible custom-rendered controls. Matching hooks and UI events are correlated when their identities are compatible. Ambiguous identities can cause duplicates or misses.
+
+**Diagnostics.** Open **Sensor Diagnostics / Έλεγχος αισθητήρα** in the tray. Check the App, Browser or Hook row, then the event source and matched controls. Configured hooks still need a real host invocation. A check mark marks an event accepted for delivery. Windows notification access is optional. On the owner's laptop the listener paused after registration and snapshot errors even with permission granted. UIA and hooks continue independently.
+
+**Privacy and activation.** The helper uses UI Automation control properties and URL metadata, without screenshots, conversation text, window titles, clipboard access or transcript files. Sensor logs contain controlled status and identity categories, browser or app names, timestamps and allowlisted control labels. The installer includes the catalog in the helper, covered by the owner's signature when signed. A computer click tries to focus the source window. A phone push uses a fixed app destination by default, with the app and event only. The optional `exactPhoneLinks` setting can use a validated conversation link supplied by a compatible source. Browser UIA supplies no such link. Windows can deny focus. See the [Greek laptop tests](docs/TEST-v2.6-el.md).
+
 ## Claude Chat and Code · Δύο διακόπτες
 
-Both switches start **ON**. Upgrades keep previous mute settings. Turning Chat off removes Alektor from Claude Desktop and mutes other MCP sessions. Turning it on restores registration. Code works independently.
+Both switches start **ON**. Upgrades keep previous mute settings. On Windows sensor installs the two switches mute their corresponding profiles and sources. Both off stops monitoring. Toggling leaves MCP registration in place and does not restart Claude Desktop. In earlier builds turning Chat off removes the Claude Desktop entry and turning it on restores registration. Code works independently.
 
 | Switch | Notifications | Windows Start menu or macOS / Linux desktop |
 |---|---|---|
-| A · Claude Chat | Calls to the `notify_user` MCP tool from Claude Desktop, local Cowork where available, and other MCP clients | **Alektor Chat ON** / **Alektor Chat OFF** |
-| B · Code | Hooks from Claude Code, Codex, Gemini and generic agents | **Alektor Code ON** / **Alektor Code OFF** |
+| A · Claude Chat | Chat profiles in 2.6 and calls to the `notify_user` MCP tool from Claude Desktop, local Cowork where available, and other MCP clients | **Alektor Chat ON** / **Alektor Chat OFF** |
+| B · Code | Coding profiles in 2.6 and CLI hooks or notification adapters | **Alektor Code ON** / **Alektor Code OFF** |
 
-**Ελληνικά** · Το Alektor βρίσκει τις υποστηριζόμενες εφαρμογές και ρυθμίζει τις ειδοποιήσεις χωρίς τερματικό. Οι διακόπτες **Chat** και **Code** λειτουργούν ανεξάρτητα από το εικονίδιο ή την Έναρξη. Ο διακόπτης Chat προσθέτει ή αφαιρεί το Alektor από το Claude Desktop. Αν το Claude είναι ανοιχτό στα Windows, αποθήκευσε την εργασία σου. **Με ένα OK το Alektor κλείνει αυτόματα το Claude Desktop και το ανοίγει ξανά μετά την αλλαγή.** Αν η εφαρμογή μείνει στο παρασκήνιο για τέσσερα δευτερόλεπτα, το Alektor τερματίζει τις αναγνωρισμένες διεργασίες της. Μια εργασία σε εξέλιξη μπορεί να διακοπεί. Το Claude Code CLI εξαιρείται. Αν χαθεί η ρύθμιση, γίνεται μία δεύτερη προσπάθεια.
+**Ελληνικά** · Το Alektor βρίσκει τις υποστηριζόμενες εφαρμογές και ρυθμίζει τις ειδοποιήσεις χωρίς τερματικό. Οι διακόπτες **Chat** και **Code** λειτουργούν ανεξάρτητα από το εικονίδιο ή την Έναρξη. Στα Windows με αισθητήρα 2.6 οι αλλαγές δεν κλείνουν το Claude. Στην παλιότερη έκδοση ο διακόπτης Chat προσθέτει ή αφαιρεί το Alektor από το Claude Desktop. Αν το Claude είναι ανοιχτό στα Windows, αποθήκευσε την εργασία σου. **Με ένα OK το Alektor κλείνει αυτόματα το Claude Desktop και το ανοίγει ξανά μετά την αλλαγή.** Αν η εφαρμογή μείνει στο παρασκήνιο για τέσσερα δευτερόλεπτα, το Alektor τερματίζει τις αναγνωρισμένες διεργασίες της. Μια εργασία σε εξέλιξη μπορεί να διακοπεί. Το Claude Code CLI εξαιρείται. Αν χαθεί η ρύθμιση, γίνεται μία δεύτερη προσπάθεια.
 
 Η τελική σύνοψη ξεχωρίζει **επιβεβαιωμένη επικοινωνία**, **ρύθμιση που περιμένει πρώτη επικοινωνία**, εκκρεμότητες και αποτυχίες. Μετά τη σύνδεση στα Windows και κάθε πέντε λεπτά, όσο λειτουργεί το εικονίδιο, το Alektor ξαναψάχνει για νέες εφαρμογές και επαναφέρει ρυθμίσεις που χάθηκαν. Ο αυτόματος έλεγχος δεν κλείνει εφαρμογές. Για αλλαγές στο ανοιχτό Claude περιμένει τον επόμενο έλεγχο με την εφαρμογή κλειστή.
 
@@ -53,7 +84,7 @@ Windows checks every direct profile containing `claude_desktop_config.json` in *
 
 Alektor validates the JSON, backs up each distinct Claude file in `~/.alektor/backups` and edits only `mcpServers.alektor` with an atomic replacement. Other settings keep their original bytes, including large numeric IDs. It refuses invalid JSON and unrelated entries with the same name. The tray also has **Repair Claude Chat**.
 
-**Save running tasks first.** Windows setup and Chat changes ask once before restarting Claude Desktop. An upgrade reloads the running MCP server even when the configuration file is unchanged. Alektor requests a normal close on the app's windows. After four seconds it can end remaining processes with the verified Desktop executable, owner and Windows session. A running task may be interrupted. Claude Code CLI processes and unrelated children are excluded. If the identity or exit cannot be confirmed, the update stops. Alektor reloads settings after shutdown, reopens the previously running app, checks the entry and retries once on a rewrite.
+**Save running tasks first.** In builds without a sensor, Windows setup and Chat changes ask once before restarting Claude Desktop. An upgrade reloads the running MCP server even when the configuration file is unchanged. Alektor requests a normal close on the app's windows. After four seconds it can end remaining processes with the verified Desktop executable, owner and Windows session. A running task may be interrupted. Claude Code CLI processes and unrelated children are excluded. If the identity or exit cannot be confirmed, the update stops. Alektor reloads settings after shutdown, reopens the previously running app, checks the entry and retries once on a rewrite.
 
 At Windows sign-in the tray starts a hidden check after 30 seconds, then checks every five minutes for new clients and settings lost to updates. It waits for a check when Claude is closed to change that file in the background. Exit stops the checks. Background checks never close apps.
 
@@ -76,7 +107,7 @@ alektor test
 alektor doctor
 ```
 
-`setup [chat|claude|codex|gemini|mcp|all]` merges settings. `desktop-install` adds the tray and clickable toast handler on Windows, or shortcuts on macOS and Linux. `doctor` prints the Claude.exe status on Windows, each discovered config path and the Alektor entry status, plus per-agent hook and MCP checks. It sends **one labeled test per detected agent** unless muted. Use `alektor doctor --no-test` for diagnostics without alerts. A test checks delivery. Trigger a real task in the agent to verify that it trusts and runs the hook.
+`setup [chat|claude|codex|gemini|qwen|copilot|aider|opencode|amp|mcp|all]` merges settings. `desktop-install` adds the tray and clickable toast handler on Windows, or shortcuts on macOS and Linux. `doctor` prints the Claude.exe status on Windows, each discovered config path and the Alektor entry status, plus per-agent hook and MCP checks. It sends **one labeled test per detected agent** unless muted. Use `alektor doctor --no-test` for diagnostics without alerts. A test checks delivery. Trigger a real task in the agent to verify that it trusts and runs the hook.
 
 ## Which Claude sessions send alerts?
 
@@ -106,12 +137,16 @@ The helper needs Node 18+ and uses system curl when an HTTPS proxy is configured
 ## Codex, Gemini and MCP
 
 - Codex uses `PermissionRequest` in `~/.codex/hooks.json` and top-level `notify` in `config.toml` for completion. An existing custom notify command is preserved. `CODEX_HOME` is respected.
-- Gemini CLI uses `Notification` and `AfterAgent`.
+- [Gemini CLI](https://geminicli.com/docs/hooks/reference/) uses `Notification` for tool permissions and `AfterAgent` for completion. [Qwen Code](https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/hooks.md) uses `PermissionRequest` and `Stop` in the user's settings.
+- [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-reference) uses `agentStop` and interactive `notification` prompts in `~/.copilot/hooks/alektor.json` or under `COPILOT_HOME`. [Aider](https://aider.chat/docs/usage/notifications.html) uses the single ready-for-input notification in `~/.aider.conf.yml`. Existing notification overrides are kept.
+- [OpenCode](https://opencode.ai/docs/plugins/) and [Amp](https://www.npmjs.com/package/@ampcode/plugin) use local adapters in `~/.config/{opencode,amp}/plugins/alektor.js` or under `XDG_CONFIG_HOME`. OpenCode watches busy-to-idle, questions and permissions. Amp watches successful agent endings and, where available, the awaiting-approval state. Only fixed event codes leave these plugins. Installation preserves unrelated files. Edited adapters need manual review on uninstall. Host versions, plugin policies and project overrides can prevent delivery.
 - The installer checks user configuration roots, installed app folders, command paths, Windows package data and editor profiles. It handles Claude Desktop, Cursor, Windsurf, Gemini CLI, Grok Build, Copilot CLI, VS Code / Copilot, Insiders, VSCodium, Cline, Roo Code, Kilo Code, Antigravity, Qwen Code, Kiro, LM Studio, Amazon Q and [Zed](https://zed.dev/docs/ai/mcp). VS Code and Zed can use JSON with comments.
 - Other local clients can be discovered through existing `mcp.json`, `.mcp.json`, `mcp_config.json` or `mcp-config.json` files containing an `mcpServers` object under app configuration roots and their profiles. Alektor does not scan arbitrary projects. Unsupported storage formats, admin policy, disabled hooks, existing custom commands and isolated cloud apps can limit automation. Codex may require trust in `/hooks`.
 - For a client without hooks, ask the agent to call `notify_user` with `event` set to `approval` or `done`, plus `message` and the session `url` when available. Avoid requesting a second MCP notification when hooks already handle the same event.
 
 ## Tap to return · Πάτησε για επιστροφή
+
+In the Windows 2.6 sensor build, exact phone links below require the optional setting and a supported source. Window-only observations use the source window on the computer and the service home on the phone.
 
 **VS Code, Cursor και Windsurf** · Αν το παράθυρο υπάρχει, το Alektor το επαναφέρει και το φέρνει μπροστά, ακόμη κι αν άλλαξε ο τίτλος. Δεν ζητά να ανοίξει ξανά ο φάκελος. Αν το πρόγραμμα είναι κλειστό, μπορεί να ανοίξει τον τοπικό φάκελο του έργου. Εξαιρούνται ο προσωπικός φάκελος και η ρίζα του δίσκου.
 
@@ -147,7 +182,7 @@ For diagnostics open `~/.alektor/alektor.log`. Match the same bracketed ID acros
 
 macOS uses [terminal-notifier](https://github.com/julienXX/terminal-notifier#-execute-command) or a native notification. Linux uses `notify-send` with actions, `wmctrl` and `xprop` on X11. Clicking checks for the source window first. An already active match dismisses the notification. PID, window title, project and application help identify the window. Accessibility restrictions, Wayland, a missing handler or notification permissions can limit clicks or visibility.
 
-**Privacy** · The server sees the topic, alert text and task link, which can include a command or Codex's last message. Anyone who knows a public ntfy topic may read or send alerts. Use a private server for sensitive work. QR codes are generated locally.
+**Privacy** · The automatic sensor path in the Windows 2.6 test build uses the privacy limits above. With manual notifications, cloud hooks or installations without the sensor, the server sees the topic, alert text and task link, which can include a command or Codex's last message. Anyone who knows a public ntfy topic may read or send alerts. Use a private server for sensitive work. QR codes are generated locally.
 
 ## Settings and removal
 

@@ -13,7 +13,11 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
     private const int ControlType = 30003, Name = 30005, Enabled = 30010, AutomationId = 30011, Offscreen = 30022;
     private const int Button = 50000, Edit = 50004, Status = 50017, Tab = 50019, ListItem = 50007;
     private const int Selected = 30079, Invoke = 20009, SelectionChanged = 20012;
-    private const int Value = 30045;
+    private const int Value = 30045, Document = 50030, ClassName = 30012;
+    private static readonly AgentCatalog catalog = AgentCatalog.Current;
+    private IUIAutomationCondition genericButtons = null!, genericControls = null!, chatComposer = null!,
+        newChat = null!, addresses = null!, visibleDocs = null!;
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     private readonly Dictionary<nint, Surface> watched = [];
     private IUIAutomation api = null!;
     private IUIAutomationCacheRequest cache = null!;
@@ -37,6 +41,10 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         public readonly string Process = process;
         public readonly App? Profile = profile;
         public readonly IUIAutomationElement Root = root;
+        public Agent? Agent;
+        public volatile Agent? Active;
+        public AgentTurn? Turn;
+        public bool Browser, Detached;
         public Observation? Last;
         public ClaudeReply? Reply;
         public long Next, Rescan;
@@ -58,9 +66,13 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         {
             try
             {
-                if (id == Invoke && sender.CachedControlType == Button && Profiles.Match(rules.Stop, sender.CachedName))
+                if (id == Invoke && sender.CachedControlType == Button &&
+                    (Active is { } a ? catalog.StopLabel(a, sender.CachedName) != null ||
+                        !a.Generic && sender.CachedAutomationId is "stop-button" or "stop-generating" or "stop-response" or "stop-streaming"
+                        : Profiles.Match(rules.Stop, sender.CachedName)))
                     Interlocked.Exchange(ref Aborted, 1);
-                if (id == SelectionChanged && sender.CachedControlType is Tab or ListItem)
+                if (id == SelectionChanged && (sender.CachedControlType == Tab ||
+                    !Browser && sender.CachedControlType == ListItem))
                     Interlocked.Exchange(ref Navigation, 1);
             }
             catch (COMException) { }
@@ -79,6 +91,26 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         var selection = api.CreateCacheRequest();
         selection.AddProperty(ControlType);
         controls = api.CreateOrConditionFromArray([Type(Button), Type(Status)]);
+        IUIAutomationCondition Names(IEnumerable<string> names) => api.CreateOrConditionFromArray(
+            names.Select(label => api.CreatePropertyCondition(Name, label)).ToArray());
+        genericButtons = api.CreateAndCondition(Type(Button), Names(catalog.GenericLabels));
+        genericControls = api.CreateOrCondition(genericButtons, api.CreateAndCondition(Type(Status),
+            Names(profiles.Failed.Concat(profiles.Cancelled))));
+        newChat = api.CreateAndCondition(Type(Button), api.CreateAndCondition(
+            api.CreatePropertyCondition(Offscreen, false), Names(AgentEvidence.NewChat)));
+        // Match a fixed empty-composer placeholder without requesting any
+        // edit value or copying a user-provided prompt into the cache.
+        chatComposer = api.CreateAndCondition(Type(Edit), api.CreateAndCondition(
+            api.CreatePropertyCondition(Offscreen, false), Names(AgentEvidence.ChatPlaceholders)));
+        visibleDocs = api.CreateAndCondition(Type(Document), api.CreatePropertyCondition(Offscreen, false));
+        addresses = api.CreateAndCondition(Type(Edit), api.CreateOrConditionFromArray([
+            api.CreatePropertyCondition(ClassName, "Chrome_OmniboxView"),
+            api.CreatePropertyCondition(ClassName, "OmniboxViewViews"),
+            api.CreatePropertyCondition(AutomationId, "urlbar-input"),
+            api.CreatePropertyCondition(AutomationId, "addressEditBox"),
+            api.CreatePropertyCondition(Name, "Address and search bar"),
+            api.CreatePropertyCondition(Name, "Γραμμή διευθύνσεων και αναζήτησης")
+        ]));
         long discovery = 0;
         int previous = 0;
         while (true)
@@ -97,11 +129,24 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
                 if (mask != channels || now < surface.Next ||
                     (Interlocked.Exchange(ref surface.Dirty, 0) == 0 && now < surface.Rescan)) continue;
                 try { Inspect(hwnd, surface); }
-                catch { Lost(surface); }
-                surface.Next = now + 350;
+                catch (COMException ex) when (surface.Profile == null && ex.HResult == unchecked((int)0x80040201))
+                {
+                    // UIA_E_ELEMENTNOTAVAILABLE. The provider can replace the
+                    // root without replacing the HWND. Reacquire on discovery.
+                    Inactive(hwnd, surface, "unavailable", surface.Active);
+                    surface.Detached = true;
+                }
+                catch
+                {
+                    if (surface.Profile != null) Lost(surface);
+                    else Inactive(hwnd, surface, "unavailable", surface.Active);
+                }
+                // Avoid expensive, repeated scans on unrelated dynamic sites.
+                surface.Next = now + (surface.Last?.App == "Browser" ? 1500 : 350);
                 surface.Rescan = now + (surface.Last?.State == "settling" ? 750 :
                     surface.Last?.State is "running" or "approval" ? 1200 :
-                    surface.Last?.State is "ready" or "complete" ? 2200 : 6500);
+                    surface.Last?.State is "ready" or "complete" ? 2200 :
+                    surface.Agent != null || surface.Browser ? 2000 : 6500);
             }
             Thread.Sleep(mask == 0 ? 500 : 120);
         }
@@ -116,8 +161,10 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         }, 0);
         foreach (var (hwnd, s) in watched.ToArray())
         {
-            if (visible.GetValueOrDefault(hwnd) == s.Pid &&
-                (mask & (s.Profile?.Channel == "code" ? 2 : 1)) != 0) continue;
+            if (!s.Detached && visible.GetValueOrDefault(hwnd) == s.Pid &&
+                (s.Browser || (mask & (s.Agent?.Bit ?? 1)) != 0) &&
+                (s.Agent?.Generic != true || s.Last?.State is "running" or "settling" || hwnd == GetForegroundWindow()))
+                continue;
             Lost(s);
             watched.Remove(hwnd);
             Try(() => api.RemoveStructureChangedEventHandler(s.Root, s));
@@ -130,19 +177,62 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         {
             if (watched.ContainsKey(hwnd)) continue;
             Try(() => {
-                using var process = Process.GetProcessById(pid);
-                string name = process.ProcessName;
-                var profile = profiles.Apps.FirstOrDefault(a => a.Processes.Contains(name, StringComparer.OrdinalIgnoreCase));
-                if (profile == null && name is not ("chrome" or "msedge")) return;
-                if ((mask & (profile?.Channel == "code" ? 2 : 1)) == 0) return;
-                var root = api.ElementFromHandle(hwnd);
-                if (root == null) return;
-                var s = new Surface(pid, name, profile, root, profiles);
+                string name = "";
+                Try(() => {
+                    using var process = Process.GetProcessById(pid);
+                    name = process.ProcessName;
+                });
+                var profile = profiles.Apps.FirstOrDefault(a => a.Id == "Claude" &&
+                    a.Processes.Contains(name, StringComparer.OrdinalIgnoreCase));
+                string match = "";
+                var agent = profile != null ? null : WindowIdentity.Resolve(hwnd, pid, name, out match);
+                bool browser = agent == null && catalog.Browser(name) != null;
+                bool generic = profile == null && !browser && agent == null;
+                if (generic)
+                {
+                    // Unknown desktop apps are probed only in the foreground,
+                    // by exact literal button conditions. Never subscribe globally.
+                    if (hwnd != GetForegroundWindow() || pid == Environment.ProcessId) return;
+                    agent = catalog.Other;
+                }
+                if (!browser && (mask & (agent?.Bit ?? 1)) == 0) return;
+                if (agent != null && !generic)
+                {
+                    if (!agent.Processes.Contains(name, StringComparer.OrdinalIgnoreCase) &&
+                        !name.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+                        name = "Packaged";
+                    report(new Observation(agent.Id, "found", "uia", pid, hwnd, Process: name) { Controls = match });
+                }
+                IUIAutomationElement? root = null;
+                Try(() => root = api.ElementFromHandle(hwnd));
+                if (root == null)
+                {
+                    if (agent != null && !generic)
+                        report(new Observation(agent.Id, "unavailable", "uia", pid, hwnd, Process: name));
+                    return;
+                }
+                if (generic)
+                {
+                    // Last resort for an unrecognized desktop host. Both
+                    // ChatGPT-specific empty composer and navigation must be
+                    // present in this foreground window. No title matching.
+                    if (root.FindFirst(Descendants, chatComposer) != null && root.FindFirst(Descendants, newChat) != null)
+                    {
+                        generic = false;
+                        agent = catalog.Desktop("ChatGPT");
+                        name = "Unknown";
+                        report(new Observation("ChatGPT", "found", "uia", pid, hwnd, Process: name)
+                            { Controls = "Edit ChatGPT | Button New chat" });
+                    }
+                    else if (!HasGenericStop(root)) return;
+                }
+                var s = new Surface(pid, generic ? "Unknown" : name, profile, root, profiles)
+                    { Agent = agent, Browser = browser };
                 watched.Add(hwnd, s);
                 Try(() => api.AddStructureChangedEventHandler(root, Subtree, null, s));
                 Try(() => api.AddPropertyChangedEventHandler(root, Subtree, null, s, [Enabled, Offscreen]));
                 // No button-name subscription for unrelated browser tabs.
-                if (profile != null) SubscribeInvoke(s);
+                if (profile != null || agent != null) SubscribeInvoke(s);
                 Try(() => api.AddAutomationEventHandler(SelectionChanged, root, Subtree, selection, s));
                 if (api is IUIAutomation5 v5) Try(() => v5.AddNotificationEventHandler(root, Subtree, null, s));
             });
@@ -161,24 +251,142 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         });
     }
 
-    private (App?, string?) Browser(IUIAutomationElement root)
+    private bool HasGenericStop(IUIAutomationElement root)
     {
-        // Only a browser toolbar address control. Never search page edits or conversation text.
-        var toolbar = root.FindFirst(Descendants, Type(50021));
-        var edit = toolbar?.FindFirst(Descendants, api.CreateAndCondition(Type(Edit),
-            api.CreatePropertyCondition(30012, "Chrome_OmniboxView")));
-        if (edit?.GetCurrentPropertyValue(Value) is not string address || address.Length > 512) return default;
-        if (!address.Contains("://")) address = "https://" + address;
-        if (!Uri.TryCreate(address, UriKind.Absolute, out var u) || u.Scheme != "https" ||
-            u.UserInfo.Length != 0 || !u.IsDefaultPort) return default;
-        string? id = u.Host switch { "claude.ai" => "Claude", "chatgpt.com" => "ChatGPT", _ => null };
-        if (id == null || u.AbsolutePath.StartsWith("/code") || u.AbsolutePath.StartsWith("/codex")) return default;
-        return (profiles.Apps.First(a => a.Id == id), u.GetLeftPart(UriPartial.Path));
+        var matches = root.FindAllBuildCache(Descendants, genericButtons, cache);
+        bool stop = false;
+        for (int i = 0; i < matches.Length; ++i)
+        {
+            var b = matches.GetElement(i);
+            if (b.CachedIsOffscreen != 0) continue;
+            if (Profiles.Match(catalog.Send, b.CachedName)) return false;
+            if (Profiles.Match(catalog.Stop, b.CachedName)) stop = true;
+        }
+        return stop;
+    }
+
+    // Walk only the ancestry of a prospective address box. A web page can
+    // imitate an omnibox's name or ID, but it lives under a Document.
+    private bool OutsidePage(IUIAutomationElement element, IUIAutomationElement root)
+    {
+        var walker = api.RawViewWalker;
+        for (int i = 0; i < 32; ++i)
+        {
+            var parent = walker.GetParentElement(element);
+            if (parent == null || parent.CurrentControlType == Document) return false;
+            if (api.CompareElements(parent, root) != 0) return true;
+            element = parent;
+        }
+        return false;
+    }
+
+    private (Agent? Agent, IUIAutomationElement? Page, string Scope) Browser(IUIAutomationElement root)
+    {
+        // Use the outer, visible document. Never read a page edit, caption,
+        // text pattern, tab name, response text or non-URL document content.
+        var doc = root.FindFirst(Descendants, visibleDocs);
+        string? address = null;
+        var edit = root.FindFirst(Descendants, addresses);
+        if (edit != null && edit.CurrentIsOffscreen == 0 && OutsidePage(edit, root))
+        {
+            if (edit.CurrentHasKeyboardFocus != 0) return default;
+            address = edit.GetCurrentPropertyValue(Value) as string;
+            if (address != null && catalog.Route(address) == null) return default;
+        }
+        if (doc == null || !OutsidePage(doc, root)) return (catalog.Route(address), null, "");
+        // Document URL metadata is needed for app-mode windows, Firefox
+        // and shortened addresses. Never use an editable document's value.
+        string? document = null;
+        Try(() => {
+            if (doc.GetCurrentPropertyValue(30046) is false) return;
+            foreach (int property in new[] { Value, 30093 })
+            {
+                if (doc.GetCurrentPropertyValue(property) is not string uri ||
+                    !uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) continue;
+                document = uri;
+                break;
+            }
+        });
+        var result = catalog.Route(address, document);
+        var tab = root.FindFirst(Descendants, api.CreateAndCondition(Type(Tab), api.CreatePropertyCondition(Selected, true)));
+        string scope = tab != null && OutsidePage(tab, root) ? string.Join(".", tab.GetRuntimeId()) + "-" : "";
+        return (result, doc, scope + string.Join(".", doc.GetRuntimeId()));
+    }
+
+    private void Inactive(nint hwnd, Surface s, string state, Agent? agent = null)
+    {
+        string id = (agent ?? s.Agent)?.Id ?? "Browser";
+        if (s.Last?.State == state && s.Last.App == id) return;
+        Lost(s);
+        if (s.Browser && s.InvokeSubscribed)
+        {
+            Try(() => api.RemoveAutomationEventHandler(Invoke, s.Root, s));
+            s.InvokeSubscribed = false;
+        }
+        if (agent?.Generic == true || s.Agent?.Generic == true) return;
+        s.Last = new Observation(id, state, "uia", s.Pid, hwnd, Process: s.Process);
+        report(s.Last);
+    }
+
+    private void InspectAgent(nint hwnd, Surface s)
+    {
+        if (IsIconic(hwnd) || !IsWindowVisible(hwnd))
+        {
+            if (s.Last?.State != "hidden") Inactive(hwnd, s, "hidden", s.Active);
+            return;
+        }
+        var (agent, page, scope) = s.Browser ? Browser(s.Root) : (s.Agent, s.Root, "");
+        if (agent == null) { Inactive(hwnd, s, "noaddress"); return; }
+        if ((channels & agent.Bit) == 0) { Inactive(hwnd, s, "idle"); return; }
+        if (page == null) { Inactive(hwnd, s, "nodocument", agent); return; }
+        if (agent.Generic && s.Active?.Generic != true && !HasGenericStop(page))
+        {
+            if (s.Browser) Inactive(hwnd, s, "idle");
+            return;
+        }
+        if (Interlocked.Exchange(ref s.Navigation, 0) != 0 ||
+            s.Last?.App != agent.Id || s.Last.Scope != scope)
+        {
+            Lost(s);
+            Interlocked.Exchange(ref s.Aborted, 0);
+        }
+        s.Active = agent;
+        SubscribeInvoke(s);
+        var buttons = page.FindAllBuildCache(Descendants, agent.Generic ? genericControls : controls, cache);
+        var evidence = new AgentEvidence(profiles, agent);
+        // Long chat histories can exceed 512 buttons. Include the composer at
+        // the end of the tree and never treat a truncated scan as completion.
+        for (int i = buttons.Length - 1; i >= 0; --i)
+        {
+            var b = buttons.GetElement(i);
+            if (b.CachedIsOffscreen != 0) continue;
+            evidence.Include(b.CachedControlType == Button, b.CachedName, b.CachedIsEnabled != 0, b.CachedAutomationId);
+        }
+        if (agent.Id == "ChatGPT" && !evidence.Running && !evidence.Ready)
+            Try(() => {
+                if (page.FindFirst(Descendants, chatComposer) != null) evidence.EmptyComposer();
+            });
+        if (Volatile.Read(ref s.Navigation) != 0 || !IsWindowVisible(hwnd) || IsIconic(hwnd))
+        { Lost(s); return; }
+        bool aborted = Interlocked.Exchange(ref s.Aborted, 0) != 0;
+        bool hint = Interlocked.Exchange(ref s.Completed, 0) != 0;
+        string state = (s.Turn ??= new AgentTurn()).Update(evidence, Environment.TickCount64, agent.Generic, aborted);
+        var obs = new Observation(agent.Id, state, hint ? "uia5" : "uia", s.Pid, hwnd, scope, Process: s.Process)
+            { Controls = evidence.Controls };
+        if (obs != s.Last || state is "running" or "ready" or "settling" or "complete") report(obs);
+        s.Last = obs;
+        if (agent.Generic && state is "complete" or "cancelled" or "failed" or "ready")
+        {
+            if (s.Browser) Inactive(hwnd, s, "idle");
+            else Lost(s);
+        }
     }
 
     private void Lost(Surface s)
     {
         if (s.Last is { } last) report(last with { State = "lost", Url = null, Controls = null });
+        s.Turn = null;
+        s.Active = null;
         s.Reply = null;
         s.Last = null;
     }
@@ -186,15 +394,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
     private void Inspect(nint hwnd, Surface s)
     {
         var app = s.Profile;
-        string? url = null;
-        if (app == null) (app, url) = Browser(s.Root);
-        if (app == null)
-        {
-            if (s.InvokeSubscribed) Try(() => api.RemoveAutomationEventHandler(Invoke, s.Root, s));
-            s.InvokeSubscribed = false;
-            Lost(s);
-            return;
-        }
+        if (app == null) { InspectAgent(hwnd, s); return; }
         SubscribeInvoke(s);
         var sel = s.Root.FindFirst(Descendants, api.CreateAndCondition(
             api.CreateOrCondition(Type(Tab), Type(ListItem)), api.CreatePropertyCondition(Selected, true)));
@@ -203,12 +403,6 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         {
             if (Profiles.Match(["Code", "Κώδικας"], sel.CurrentName)) { Lost(s); return; }
             if (Profiles.Match(["Cowork", "Συνεργασία"], sel.CurrentName)) app = profiles.Apps.First(a => a.Id == "Cowork");
-        }
-        if (url != null)
-        {
-            scope += Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(url)));
-            if (!System.Text.RegularExpressions.Regex.IsMatch(url,
-                @"^https://(claude\.ai/chat|chatgpt\.com/c)/[A-Za-z0-9_-]{1,160}$")) url = null;
         }
         if (Interlocked.Exchange(ref s.Navigation, 0) != 0 || s.Last?.Scope != scope || s.Last?.App != app.Id)
             Lost(s);
@@ -227,7 +421,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         if (desktop && (!IsWindowVisible(hwnd) || Volatile.Read(ref s.Navigation) != 0)) { Lost(s); return; }
         var state = desktop ? (s.Reply ??= new ClaudeReply()).Update(evidence, Environment.TickCount64, IsIconic(hwnd))
                             : evidence.State;
-        var obs = new Observation(app.Id, state, hint ? "uia5" : "uia", s.Pid, hwnd, scope, url, s.Process)
+        var obs = new Observation(app.Id, state, hint ? "uia5" : "uia", s.Pid, hwnd, scope, null, s.Process)
             { Controls = desktop ? evidence.Controls : null };
         if (obs != s.Last || state is "ready" or "complete" or "running" or "settling") report(obs);
         s.Last = obs;

@@ -15,6 +15,7 @@
     <ApplicationManifest Condition="'$(SensorManifest)' != ''">$(SensorManifest)</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../../bin/agent-profiles.json" LogicalName="Alektor.Sensor.agents.json" />
     <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0" />
     <EmbeddedResource Include="profiles.json" />
     <Compile Include="../../../bin/AlektorShortcut.cs" Link="AlektorShortcut.cs" />

@@ -1,13 +1,14 @@
 'use strict';
 const { createHash } = require('node:crypto');
 
+const { Agents, Browsers, Packages, Hooks } = require('./agent-profiles.json');
+const profiles = new Map(Agents.map(a => [a.Id, a]));
+const browsers = Object.keys(Browsers);
 const apps = new Map([
   ['Claude', ['chat', 'Claude', 'claude://']],
   ['Cowork', ['chat', 'Claude', 'claude://']],
-  ['ChatGPT', ['chat', 'ChatGPT', 'https://chatgpt.com/']],
-  ['Codex', ['code', 'Codex', 'https://chatgpt.com/codex']],
-  ['Cursor', ['code', 'Cursor', 'https://cursor.com/']],
-  ['VS Code', ['code', 'Code', 'https://code.visualstudio.com/']],
+  ...Agents.map(a => [a.Id, [a.Channel, a.Processes[0] || a.Id, a.Home]]),
+  ...Object.values(Hooks).map(name => [name, ['code', 'Terminal']]),
 ]);
 const channelBit = app => ({ chat: 1, code: 2 })[apps.get(app)?.[0]] || 0;
 const digest = value => typeof value === 'string' && value.length > 0 && value.length <= 2048
@@ -41,12 +42,17 @@ function observation(raw) {
   if (!['uia', 'uia5'].includes(raw.Source) ||
       !['running', 'ready', 'complete', 'settling', 'approval', 'cancelled', 'failed', 'lost', 'unknown'].includes(state) ||
       !Number.isSafeInteger(raw.Pid) || raw.Pid <= 0 || !Number.isSafeInteger(raw.Window) || !raw.Window) return;
-  const allowed = [process];
-  if (process === 'Code') allowed.push('Code - Insiders');
-  if (channel === 'chat') allowed.push('chrome', 'msedge');
+  const profile = profiles.get(app);
+  if (!profile && !['Claude', 'Cowork'].includes(app)) return;
+  const allowed = profile ? [...profile.Processes] : [process];
+  if (Object.values(Packages).includes(app)) allowed.push('ApplicationFrameHost', 'Packaged');
+  if (profile?.Sites.length || app === 'Other AI') allowed.push(...browsers);
+  if (app === 'Other AI' || app === 'ChatGPT') allowed.push('Unknown');
   if (typeof raw.Process !== 'string') return;
   const name = allowed.find(x => x.toLowerCase() === raw.Process.toLowerCase());
-  if (!name || (state === 'settling' && (app !== 'Claude' || name !== 'Claude'))) return;
+  if (!name || (!profile && state === 'settling' && app !== 'Claude')) return;
+  if (app === 'Other AI' && state === 'approval') return;
+  if (browsers.includes(name)) target.app = name;
   const url = conversation(app, raw.Url);
   const surface = [raw.Pid, raw.Window, raw.Scope].join(':');
   Object.assign(target, { pid: raw.Pid, hwnd: raw.Window, process: name, url });
@@ -151,4 +157,4 @@ class Correlation {
   }
 }
 
-module.exports = { apps, channelBit, conversation, identity, observation, Tasks, Correlation };
+module.exports = { apps, browsers, channelBit, conversation, identity, observation, Tasks, Correlation };

@@ -9,9 +9,10 @@ const { controller, synchronize } = require('./claude');
 const { clientId, saveReport, observed } = require('./connections');
 const { spawnSync } = require('node:child_process');
 const { home, claudeEvents, setEnabled } = require('./alerts.cjs');
+const cliAdapters = require('./cli-adapters');
 const user = os.homedir();
 const script = path.join(home, 'alektor.js');
-const assets = ['alektor.js', 'alerts.cjs', 'desktop.js', 'integrations.js', 'windows.ps1', 'tray.ps1', 'sensor.js', 'task-state.js', 'event-broker.js',
+const assets = ['alektor.js', 'alerts.cjs', 'desktop.js', 'integrations.js', 'windows.ps1', 'tray.ps1', 'sensor.js', 'task-state.js', 'event-broker.js', 'agent-profiles.json', 'cli-adapters.js',
   'AlektorShortcut.cs', 'delivery.ps1', 'settings.js', 'discovery.js', 'connections.js', 'claude.js', 'claude.ps1', 'toast.ps1', 'notification.jxa'];
 const fwd = p => p.replace(/\\/g, '/');
 const mcpEntry = () => ({ command: fwd(process.execPath), args: [fwd(script), 'mcp'] });
@@ -39,7 +40,9 @@ function hookCommand(kind) {
 }
 
 const projectCommand = 'node "$CLAUDE_PROJECT_DIR/.claude/alektor.cjs"';
-const isOurs = h => /(?:^|[/\\])alektor\.js["']?\s+hook\s+(claude|codex-hook|gemini)$/.test(h?.command || '');
+const qwenCommand = h => h?.name === 'alektor' && h.command === process.execPath &&
+  JSON.stringify(h.args) === JSON.stringify([script, 'hook', 'qwen']);
+const isOurs = h => qwenCommand(h) || /(?:^|[/\\])alektor\.js["']?\s+hook\s+(claude|codex-hook|gemini)$/.test(h?.command || '');
 function stripHooks(hooks, matches = isOurs) {
   for (const [event, groups] of Object.entries(hooks || {})) {
     if (!Array.isArray(groups)) continue;
@@ -65,7 +68,12 @@ function addHooks(file, kind, events) {
     const handler = { type: 'command', command: cloud ? projectCommand : hookCommand(kind), timeout: 30 };
     if (kind === 'claude' && process.platform === 'win32') handler.shell = 'powershell';
     const group = { hooks: [handler] };
+    if (kind === 'qwen') {
+      Object.assign(handler, { name: 'alektor', command: process.execPath, args: [script, 'hook', 'qwen'] });
+      if (event === 'PermissionRequest') group.matcher = '*';
+    }
     if (kind === 'gemini') {
+      handler.timeout = 10000; // Gemini uses milliseconds.
       group.matcher = '*';
       handler.name = 'alektor';
     }
@@ -209,12 +217,12 @@ function switchChannel(enabled, channel, platform = process.platform, host = con
 function hooksOk({ file, events, kind }) {
   const data = json(file);
   if (data.disableAllHooks) return false;
-  return events.every(event => data.hooks?.[event]?.some(g => g.hooks?.some(h => h.command === hookCommand(kind))));
+  return events.every(event => data.hooks?.[event]?.some(g => g.hooks?.some(h => kind === 'qwen' ? qwenCommand(h) : h.command === hookCommand(kind))));
 }
 
 function setup(target, platform = process.platform, options = {}) {
   const { automatic, silent, host = platform === 'win32' ? controller : null } = options;
-  const { hooks, clients, hasDesktop } = discover(platform);
+  const { hooks, adapters, clients, hasDesktop } = discover(platform);
   const rows = [];
   function step(label, row, fn) {
     try {
@@ -246,7 +254,7 @@ function setup(target, platform = process.platform, options = {}) {
   for (const hook of hooks) {
     const { name, file, kind, events, found } = hook;
     if (target !== 'all' && target !== kind.replace('-hook', '')) continue;
-    if (!found && (automatic || (target === 'all' && kind === 'gemini'))) continue;
+    if (!found && (automatic || (target === 'all' && ['gemini', 'qwen'].includes(kind)))) continue;
     const row = { name, file, id: kind, state: enabled('code') ? 'ready' : 'off' };
     step(name + ' hooks ' + file, row, () => {
       if (json(file).disableAllHooks) throw new Error('Hooks disabled by host');
@@ -267,6 +275,12 @@ function setup(target, platform = process.platform, options = {}) {
         throw new Error('Codex notify did not persist');
       }
     });
+  }
+  for (const adapter of adapters) {
+    const { name, kind, file, found } = adapter;
+    if (target !== kind && (target !== 'all' || !found)) continue;
+    const row = { name, file, id: kind, state: enabled('code') ? 'ready' : 'off' };
+    step(name + ' notifications ' + file, row, () => cliAdapters.install(adapter));
   }
   const chat = enabled('chat');
   if (['all', 'mcp', 'chat', 'claude'].includes(target)
@@ -317,7 +331,7 @@ function claudeDiagnostics(platform = process.platform, host = controller) {
 }
 
 function detectAgents(platform = process.platform) {
-  const { hooks, clients, profiles, hasDesktop } = discover(platform);
+  const { hooks, adapters, clients, profiles, hasDesktop } = discover(platform);
   const agents = new Map();
   function inspect(name, file, label, check, id) {
     if (!agents.has(name)) agents.set(name, []);
@@ -335,6 +349,8 @@ function detectAgents(platform = process.platform) {
       inspect(name, settings, 'notify', () => read(settings).includes(codexLine), 'codex');
     }
   }
+  for (const a of adapters.filter(a => a.found))
+    inspect(a.name, a.file, 'hooks', () => cliAdapters.installed(a), a.kind);
   if (hasDesktop) for (const file of profiles.targets) clients.push({ name: desktop, file });
   for (const client of clients) {
     const { name, file } = client;
@@ -344,11 +360,15 @@ function detectAgents(platform = process.platform) {
 }
 
 function uninstall(platform = process.platform) {
-  const { hooks, clients, profiles } = discover(platform);
+  const { hooks, adapters, clients, profiles } = discover(platform);
   for (const file of profiles.all) clients.push({ name: desktop, file, key: 'mcpServers' });
   const configs = new Set(hooks.filter(h => h.name === codex).map(h => codexSettings(h.file)));
   const files = new Set([...configs, ...hooks.map(a => a.file), ...clients.map(c => c.file)]);
   const removed = [];
+  for (const adapter of adapters) {
+    try { if (cliAdapters.remove(adapter)) removed.push(adapter.file); }
+    catch (e) { console.error('Could not restore ' + adapter.file + ': ' + e.message); process.exitCode = 1; }
+  }
   for (const file of files) {
     if (!fs.existsSync(file)) continue;
     try {

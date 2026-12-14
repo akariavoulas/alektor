@@ -5,6 +5,8 @@ const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 const { home, disabled, logStep } = require('./alerts.cjs');
 const executable = path.join(process.env.LOCALAPPDATA || home, 'Programs', 'Alektor', 'Alektor.Sensor.exe');
+const { Hooks } = require('./agent-profiles.json');
+const { observed } = require('./connections');
 const { channelBit } = require('./task-state');
 const { createBroker, listen } = require('./event-broker');
 const statuses = new Set(['identity', 'error', 'Allowed', 'Denied', 'Unspecified', 'listening', 'receiving',
@@ -130,6 +132,23 @@ function supervise({ launch, status, observe, reset, switches = mask, now = Date
     } };
 }
 
+// Diagnostics receives only identifiers from the built-in catalog and fixed
+// state codes. No paths, report messages or user-defined agent names.
+function hookStatus() {
+  let rows = [];
+  try {
+    const report = JSON.parse(fs.readFileSync(path.join(home, 'agents.json'), 'utf8'));
+    if (Array.isArray(report)) rows = report;
+  } catch {}
+  return Object.keys(Hooks).map(id => {
+    const matches = rows.filter(r => r?.id === id);
+    const ready = matches.filter(r => ['ready', 'off'].includes(r.state));
+    const state = ready.some(r => observed(id, r.file)) ? 'seen' :
+      ready.length ? 'configured' : matches.length ? 'failed' : 'missing';
+    return 'hook ' + id + ' ' + state;
+  });
+}
+
 function launchHelper() {
   return spawn(executable, ['--watch'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
 }
@@ -152,10 +171,14 @@ function start(launch = launchHelper) {
   const supervisor = supervise({
     launch,
     status(value, reason) { current = reason || value; publish(); },
-    shown: () => write('shown'),
+    shown: () => { write('shown'); refreshHooks(); },
     observe: item => broker.observe(item).catch(() => log('event handling failed')),
     reset: broker.reset, trace: log,
   });
+  function refreshHooks() {
+    if (mask() & 2) for (const line of hookStatus()) supervisor.send(line);
+  }
+  const hookTimer = setInterval(refreshHooks, 5000);
   function connect() {
     function report(error) {
       if (closing) return;
@@ -180,6 +203,7 @@ function start(launch = launchHelper) {
     log('tray pipe closed');
     clearInterval(timer);
     clearInterval(heartbeat);
+    clearInterval(hookTimer);
     clearTimeout(reconnect);
     server?.close();
     supervisor.close();
@@ -195,4 +219,4 @@ if (require.main === module) {
   process.on('uncaughtExceptionMonitor', e => log('broker failure ' + safeCode(e)));
   start();
 }
-module.exports = { start, supervise, mask, executable };
+module.exports = { hookStatus, start, supervise, mask, executable };
