@@ -211,19 +211,21 @@ test('live broker exchange claims one private activation and deduplicates hook a
 
 test('exact links require explicit opt-in and official routes, even if a hook or MCP wins', () => {
   for (const [app, base, url] of [['Claude', 'claude://', 'https://claude.ai/chat/private'],
-    ['ChatGPT', 'https://chatgpt.com/', 'https://chatgpt.com/c/private']]) {
+    ['ChatGPT', 'com.openai.chat://', 'https://chatgpt.com/c/private']]) {
     const p = { app, channel: 'chat', target: { app, url }, message: 'secret', title: 'secret', event: 'done' };
     const body = alertBody({}, privateAlert({}, p));
     assert.equal(body.click, base);
     assert.doesNotMatch(JSON.stringify(body), /private|secret/);
     const cfg = { exactPhoneLinks: true };
-    assert.equal(alertBody(cfg, privateAlert(cfg, p)).click, url);
+    const exact = alertBody(cfg, privateAlert(cfg, p));
+    assert.equal(exact.actions.at(-1).url, url);
+    if (app === 'ChatGPT') assert.equal(exact.click, base);
     p.target.url += '?token=secret';
     assert.equal(alertBody(cfg, privateAlert(cfg, p)).click, base);
   }
 });
 
-test('full sensor push path sends only safe labels and app home, without emitting a sensor delivery log', async t => {
+test('full sensor push path sends only safe labels and app home, with a redacted delivery log', async t => {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     let data = '';
@@ -242,7 +244,11 @@ test('full sensor push path sends only safe labels and app home, without emittin
   assert.equal(calls[0].headers['x-click'], 'claude://');
   assert.equal(calls[0].body.message, 'Claude');
   assert.doesNotMatch(JSON.stringify(calls), /private/);
-  assert.equal(fs.existsSync(path.join(home, 'alektor.log')), false);
+  const log = fs.readFileSync(path.join(home, 'alektor.log'), 'utf8');
+  assert.match(log, /\[sensor\] event Claude done/);
+  assert.match(log, /\[sensor\] phone HTTP 200/);
+  assert.match(log, /\[sensor\] sound disabled/);
+  assert.doesNotMatch(log, /private|test-only|claude:|127\.0\.0\.1/);
 });
 
 test('installed switches never manage MCP or restart Claude and upgrades retain both mute files', () => {

@@ -17,8 +17,8 @@ function remember(token, target) {
   const now = Date.now();
   for (const [key, value] of activations) if (now - value.at > 86400000) activations.delete(key);
   if (activations.size >= 256) activations.delete(activations.keys().next().value);
-  const { pid, hwnd, process } = target;
-  activations.set(token, { at: now, window: { pid, hwnd, process } });
+  const { pid, hwnd, process, tab, openTab } = target;
+  activations.set(token, { at: now, window: { pid, hwnd, process, tab }, openTab });
 }
 
 function request(data, address) {
@@ -45,25 +45,34 @@ function request(data, address) {
   });
 }
 
-// IPC can ask if an event is a duplicate or claim an opaque activation token.
-// There is no remote "send alert", file path, URL, command, or focus operation.
-function listen(decide, address, report = () => {}) {
+// The local pipe handles correlation and one-shot activation tokens. The
+// optional extension session accepts only catalogued app events, never URLs.
+function listen(decide, address, report = () => {}, bridge) {
   const nonce = randomBytes(16).toString('hex');
   const server = net.createServer(socket => {
     socket.on('error', () => socket.destroy());
     socket.setTimeout(1000, () => socket.destroy());
     let data = '';
-    socket.on('data', chunk => {
+    socket.on('data', read);
+    function read(chunk) {
       data += chunk;
       if (data.length > 1024) return socket.destroy();
       if (!data.includes('\n')) return;
       socket.pause();
       try {
         const input = JSON.parse(data);
+        if (bridge && input.extension === 1) {
+          socket.off('data', read);
+          socket.setTimeout(0);
+          bridge(socket);
+          socket.resume();
+          return;
+        }
         if (typeof input.open === 'string' && /^[a-f0-9]{32}$/.test(input.open)) {
           const value = activations.get(input.open);
           activations.delete(input.open);
           const live = value && Date.now() - value.at <= 86400000;
+          if (live && value.openTab?.()) return socket.end('{"opened":true}\n');
           return socket.end(JSON.stringify(live ? value.window : null) + '\n');
         }
         const { app, event, source, id, pid, subagent } = input;
@@ -72,7 +81,7 @@ function listen(decide, address, report = () => {}) {
             (pid !== undefined && (!Number.isSafeInteger(pid) || pid <= 0))) return socket.destroy();
         socket.end(JSON.stringify(decide({ app, event, source, id, pid, subagent: subagent === true })) + '\n');
       } catch { socket.destroy(); }
-    });
+    }
   });
   server.once('error', error => { server.close(); report(error); });
   server.listen(address || pipe(nonce), () => {
@@ -107,18 +116,30 @@ function createBroker({ switches, config, deliver, diagnostic, now = Date.now })
   async function observe(raw) {
     const o = observation(raw);
     if (!o || !(switches() & channelBit(o.app))) return;
+    for (const [surface, w] of windows) {
+      if (w.background && now() - w.seen > 30 * 60000) {
+        windows.delete(surface);
+        tasks.active.delete(w.app + ':' + surface);
+      }
+    }
     if (o.surface) {
       if (o.state === 'lost') windows.delete(o.surface);
       else {
-        const { pid, hwnd, process } = o.target;
-        windows.set(o.surface, { app: o.app, pid, hwnd, process });
+        const { pid, hwnd, process, tab } = o.target;
+        const background = o.state === 'background' || (!!windows.get(o.surface)?.background &&
+          !['running', 'cancelled', 'failed'].includes(o.state));
+        o.background = background;
+        windows.set(o.surface, { app: o.app, pid, hwnd, process, tab, background, seen: now() });
       }
     } else {
-      // A toast has no originating HWND. Bind it only to an unambiguous desktop window.
-      const matches = [...windows.values()].filter(w => w.app === o.app && !browsers.includes(w.process));
-      if (matches.length === 1) {
-        const { pid, hwnd, process } = matches[0];
-        Object.assign(o.target, { pid, hwnd, process });
+      const matches = [...windows.entries()].filter(([, w]) => w.app === o.app &&
+        (o.target.process ? w.process === o.target.process : !browsers.includes(w.process)));
+      const active = matches.filter(([surface]) => tasks.active.has(o.app + ':' + surface));
+      const match = matches.length === 1 ? matches[0] : o.target.process && active.length === 1 ? active[0] : null;
+      if (match) {
+        const [surface, { pid, hwnd, process, tab, background }] = match;
+        Object.assign(o.target, { pid, hwnd, process, tab, background });
+        o.matched = surface;
       }
     }
     const count = tasks.count(o.app);
@@ -128,10 +149,37 @@ function createBroker({ switches, config, deliver, diagnostic, now = Date.now })
     if (o.source === 'toast') await new Promise(resolve => setTimeout(resolve, 300));
     if (decide({ ...candidate, pid: candidate.target.pid }, count)) {
       const { event, channel, target, app, source } = candidate;
+      if (o.matched && o.target.process && browsers.includes(o.target.process)) finishBackground(app, o.matched, event);
       await deliver({ event, channel, target, source, app, sensor: true });
     }
   }
-  return { observe, decide, reset };
+  function finishBackground(app, surface, event) {
+    const key = app + ':' + surface;
+    const t = tasks.active.get(key);
+    if (!t) return;
+    if (event === 'done') tasks.active.delete(key);
+    else { t.waiting = true; delete t.ready; }
+  }
+
+  // The opt-in extension reports confirmed hidden-tab outcomes, never URLs.
+  async function extension({ app, event, browser, duration }, openTab) {
+    const profile = require('./agent-profiles.json').Agents.find(a => a.Id === app && a.Sites.length);
+    if (!(switches() & channelBit(app)) || !profile || !['chrome', 'msedge'].includes(browser) || !['done', 'approval'].includes(event) ||
+        !Number.isSafeInteger(duration) || duration < 0 ||
+        (event === 'done' && duration < (Number(config().minSeconds) || 0) * 1000)) return;
+    const matches = [...windows.entries()].filter(([surface, w]) => w.app === app &&
+      w.process === browser && w.background && tasks.active.has(app + ':' + surface));
+    const target = { app: browser, sensor: true, background: true, openTab };
+    if (matches.length === 1) {
+      const [surface, { pid, hwnd, process, tab }] = matches[0];
+      Object.assign(target, { pid, hwnd, process, tab });
+      finishBackground(app, surface, event);
+    }
+    if (decide({ app, event, source: 'extension', pid: target.pid, token: 'extension' })) {
+      await deliver({ app, channel: profile.Channel, event, source: 'extension', target, sensor: true });
+    }
+  }
+  return { observe, decide, extension, reset };
 }
 
 module.exports = { createBroker, installed, remember, request, listen };

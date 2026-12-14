@@ -11,7 +11,10 @@ const offFile = path.join(home, 'off');
 
 // Log controlled status codes, never an alert, link, topic or activation token.
 function logStep(step, id = '-') {
-  if (id === 'sensor') return;
+  if (id === 'sensor') {
+    // Sensor events never log a destination, command, path or free-form exception.
+    if (!/^(?:event [A-Za-z0-9 ]{1,48} (?:done|approval)|sound (?:start|disabled|played|fallback bell|error [A-Z_]+)|phone (?:disabled|muted|HTTP [0-9]{3}|error (?:no topic|invalid server|[A-Za-z_]+))|desktop (?:disabled|dispatch win32|activation|direct card|card process (?:launched|error [A-Z_]+|exit [0-9]+)|error [A-Za-z_]+))$/.test(step)) return;
+  }
   try {
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     const file = path.join(home, 'alektor.log');
@@ -285,7 +288,25 @@ function alertBody(cfg, p) {
   const tags = event === 'approval' ? ['warning', 'raising_hand'] : event === 'done' ? ['white_check_mark'] : ['bell'];
   const body = { topic: cfg.topic, title, message, priority, tags };
   const destination = p.phoneTarget || p.target;
-  return withClick(body, webLink(destination?.url) || destination?.homeUrl);
+  const route = webLink(destination?.url) || destination?.homeUrl;
+  const agent = p.phoneTarget?.agent;
+  if (cfg.phonePlatform !== 'android' && Object.hasOwn(mobileApps, agent))
+    return mobileBody(body, mobileApps[agent], route);
+  return withClick(body, route);
+}
+
+// Only fixed mobile app roots. These are never desktop protocol handlers.
+// ntfy cannot ask whether a custom scheme is installed or auto-retry in Safari.
+const mobileApps = {
+  ChatGPT: 'com.openai.chat://', Codex: 'com.openai.chat://',
+  Gemini: 'gemini-app://', Perplexity: 'perplexity-app://', Grok: 'grok://',
+  'GitHub Copilot': 'github://',
+};
+function mobileBody(body, click, route) {
+  const actions = [{ action: 'view', label: 'Open', url: click }];
+  const web = webLink(route);
+  if (web?.startsWith('https:')) actions.push({ action: 'view', label: 'Web', url: web });
+  return { ...body, click, actions };
 }
 
 function withClick(body, destination) {
@@ -338,7 +359,8 @@ async function sendPush(cfg, body, channel, id) {
   const trace = step => { if (!cfg.cloud) logStep('phone ' + step, id); };
   // Enforce the invariant at the network boundary, including retries, tests
   // and older callers passing a raw body without a target.
-  body = withClick(body, body.click);
+  body = Object.values(mobileApps).includes(body.click)
+    ? mobileBody(body, body.click, body.actions?.[1]?.url) : withClick(body, body.click);
   if (!cfg.topic) {
     trace('error no topic');
     return { ok: false, error: 'Set ALEKTOR_TOPIC in the cloud environment or run alektor setup locally' };

@@ -157,8 +157,26 @@ internal sealed class AgentTurn
     private long seen;
     private long? ending;
 
+    public bool Pending => active || waiting;
+    private bool suspended;
+    public void Suspend()
+    {
+        if (!Pending) return;
+        suspended = true;
+        ending = null;
+    }
+
     public string Update(AgentEvidence e, long now, bool generic, bool interrupted = false)
     {
+        if (suspended)
+        {
+            seen = now;
+            // A hidden or replaced document often exposes no controls at all.
+            // Never convert that absence into an end-of-turn sample.
+            if (!interrupted && !e.Ready && !e.Running && !e.Done && !e.Approval && !e.Cancelled && !e.Failed)
+                { ending = null; return "unknown"; }
+            if (e.Running) suspended = false;
+        }
         if (active && now - seen > 12000) { active = waiting = false; ending = null; }
         if (!e.Approval) staleApproval = false;
         if (!e.Failed) staleError = false;
@@ -199,7 +217,14 @@ internal sealed class AgentTurn
             ending = null;
             return "running";
         }
-        if (waiting && e.Done) { waiting = false; completed = true; }
+        if (waiting && e.Done)
+        {
+            waiting = false;
+            // A parked page is released after its final observation. Send
+            // settling first so the broker can confirm even without a resume.
+            if (suspended) active = true;
+            else completed = true;
+        }
         if (!active) return completed ? "complete" : e.Ready ? "ready" : "unknown";
         if (generic && !e.Ready) { ending = null; return "unknown"; }
         ending ??= now;

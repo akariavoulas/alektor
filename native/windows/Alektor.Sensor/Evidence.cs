@@ -3,6 +3,7 @@ namespace Alektor.Sensor;
 internal sealed record Observation(string App, string State, string Source = "uia",
     int Pid = 0, long Window = 0, string Scope = "", string? Url = null, string? Process = null)
 {
+    public string? Tab { get; init; }
     // The local diagnostic details never go to the broker or delivery code.
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? Controls { get; init; }

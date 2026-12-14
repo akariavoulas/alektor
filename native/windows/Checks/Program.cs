@@ -115,9 +115,9 @@ Check(cancel.Update(Claude(), 16000, minimized: true) == "unknown");
 Check(cancel.Update(Claude("Retry"), 26000) == "unknown");
 
 var policy = new ListenerPolicy();
-Check(policy.Due(0) && !policy.Polling);
+Check(policy.Due(0));
 policy.Failed(0);
-Check(policy.Polling && !policy.Due(5999) && policy.Due(6000));
+Check(!policy.Due(5999) && policy.Due(6000));
 policy.Failed(6000);
 Check(!policy.Due(20999) && policy.Due(21000));
 policy.Failed(21000);
@@ -127,7 +127,7 @@ Check(policy.Paused && !policy.Due(long.MaxValue));
 policy = new();
 policy.Failed(100);
 policy.SnapshotSucceeded();
-Check(policy.Due(6200) && policy.Polling && !policy.Paused);
+Check(policy.Due(6200) && !policy.Paused);
 var now = DateTimeOffset.UtcNow;
 var history = new FreshNotifications(now.AddMinutes(-1));
 Check(!history.Accept(10, now.AddMinutes(-2), now));
@@ -137,6 +137,49 @@ Check(!history.Accept(12, now.AddSeconds(-2), now.AddSeconds(3)));
 Check(history.Accept(12, now.AddSeconds(-1), now)); // reused notification ID
 Check(!new FreshNotifications(now).Accept(12, now.AddSeconds(-1), now));
 
+Check(WebToast.Classify(p, "Chrome", ["chatgpt.com", "Codex task completed"], "1", 2)
+    is { App: "Codex", State: "done", Process: "chrome" });
+Check(WebToast.Classify(p, "MSEdge.Profile1", ["Η απάντηση είναι έτοιμη", "https://chatgpt.com"], "1", 1)
+    is { App: "ChatGPT", State: "done" });
+Check(WebToast.Classify(p, "Chrome", ["Codex", "chatgpt.com", "Απαιτείται έγκριση"], "2", 2)
+    is { App: "Codex", State: "approval" });
+Check(WebToast.Classify(p, "Chrome", ["chatgpt.com.attacker.test", "Task completed"], "2", 3) == null);
+Check(WebToast.Classify(p, "Chrome", ["chatgpt.com", "Codex task completed"], "2", 1) == null);
+Check(WebToast.Classify(p, "Alektor.Notify", ["chatgpt.com", "Task completed"], "2", 3) == null);
+Check(WebToast.Classify(p, "Chrome", ["gemini.google.com", "Private text"], "2", 3)
+    is { App: "Gemini", State: "unclassified" });
+foreach (var agent in AgentCatalog.Current.Agents.Where(a => a.Sites.Length != 0))
+{
+    var turn = new AgentTurn();
+    var stop = new AgentEvidence(p, agent) { Running = true };
+    var send = new AgentEvidence(p, agent) { Ready = true };
+    Check(turn.Update(stop, 0, false) == "running");
+    turn.Suspend();
+    Check(turn.Update(new(p, agent), 92000, false) == "unknown");
+    Check(turn.Update(send, 94000, false) == "settling");
+    Check(turn.Update(send, 96100, false) == "complete");
+    Check(turn.Update(stop, 98000, false) == "running");
+    turn.Suspend();
+    Check(turn.Update(new(p, agent) { Approval = true }, 198000, false) == "approval");
+    Check(turn.Update(new(p, agent) { Cancelled = true }, 198001, false) == "cancelled");
+    Check(turn.Update(stop, 200000, false) == "running");
+    turn.Suspend();
+    Check(turn.Update(new(p, agent) { Approval = true }, 222000, false) == "approval");
+    Check(turn.Update(send, 230000, false) != "complete" && turn.Pending);
+    Check(turn.Update(new(p, agent) { Done = true }, 232000, false) == "settling" && turn.Pending);
+    Check(turn.Update(new(p, agent) { Done = true }, 234200, false) == "complete" && !turn.Pending);
+}
+using (var frame = new MemoryStream())
+using (var pipe = new MemoryStream())
+{
+    await BrowserBridge.Send(frame, """{"mask":3}""");
+    frame.Position = 0;
+    await BrowserBridge.Forward(frame, pipe);
+    Check(System.Text.Encoding.UTF8.GetString(pipe.ToArray()) == "{\"mask\":3}\n");
+    pipe.SetLength(0);
+    await BrowserBridge.Forward(new MemoryStream([0xff, 0xff, 0, 0]), pipe);
+    Check(pipe.Length == 0);
+}
 Check(p.FromToast("Alektor.Notify") == null);
 Check(p.FromToast("Unrelated.Claude") == null);
 Check(p.FromToast("Claude_pzs8sxrjxfjjc!Claude")?.Id == "Claude");

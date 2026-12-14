@@ -1,9 +1,9 @@
 ﻿# Only step names, exception types and codes. Never log notification text,
 # URLs, command arguments, configuration contents or the activation token.
 function Write-AlektorLog([string]$Step, $Failure) {
-    if ($env:ALEKTOR_DELIVERY_ID -eq 'sensor') { return }
     $Id = $env:ALEKTOR_DELIVERY_ID
-    if ($Id -notmatch '^[a-f0-9]{10}$') { $Id = '-' }
+    if ($Id -eq 'sensor' -and $Step -notmatch '^(Windows worker (Card|Focus) (started|failed)|card (visible and topmost timeout=[05]|clicked|dismissed|failed, trying native dialog|activation failed|snapshot unavailable)|native dialog (closed|failed)|foreground card expired|source window focus=(active|raised|denied)|source tab (selected|unavailable))$') { return }
+    if ($Id -notmatch '^(sensor|[a-f0-9]{10})$') { $Id = '-' }
     $Entry = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ') + " [$Id] $Step"
     if ($Failure) {
         $Cause = $Failure.Exception.GetBaseException()

@@ -185,10 +185,52 @@ function Get-AlektorSensorWindow($Target) {
     return $Handle
 }
 
+# A browser tab must belong to this window's tab strip. Never select a tab
+# control inside web content, use a title, or send a keyboard shortcut.
+function Get-AlektorTab($Handle, $RuntimeId) {
+    if (!$RuntimeId -or $RuntimeId -notmatch '^-?\d+(\.-?\d+){1,30}$') { return }
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    $Root = [Windows.Automation.AutomationElement]::FromHandle($Handle)
+    $Type = [Windows.Automation.AutomationElement]::ControlTypeProperty
+    $Condition = [Windows.Automation.PropertyCondition]::new($Type, [Windows.Automation.ControlType]::TabItem)
+    $Walker = [Windows.Automation.TreeWalker]::RawViewWalker
+    foreach ($Tab in $Root.FindAll([Windows.Automation.TreeScope]::Descendants, $Condition)) {
+        if (($Tab.GetRuntimeId() -join '.') -ne $RuntimeId) { continue }
+        $Parent = $Walker.GetParent($Tab)
+        for ($i = 0; $Parent -and $i -lt 32; $i++) {
+            if ($Parent.Current.ControlType -eq [Windows.Automation.ControlType]::Document) { return }
+            if ($Parent.Equals($Root)) { return $Tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern) }
+            $Parent = $Walker.GetParent($Parent)
+        }
+    }
+}
+
+function Get-AlektorSensorTimeout($Target) {
+    if ($Target.background) { return 0 }
+    $Handle = Get-AlektorSensorWindow $Target
+    if (!$Handle -or !(Test-AlektorForeground $Handle)) { return 0 }
+    if ($Target.tab) {
+        $Tab = Get-AlektorTab $Handle $Target.tab
+        if (!$Tab -or !$Tab.Current.IsSelected) { return 0 }
+    }
+    return 5
+}
+
 function Open-AlektorTarget($Target) {
     if ($Target.sensor) {
         $Exact = Get-AlektorSensorWindow $Target
-        if ($Exact) { [void](Set-AlektorForeground $Exact $Target.pid); return }
+        if ($Exact) {
+            $Result = Set-AlektorForeground $Exact $Target.pid
+            Write-AlektorLog "source window focus=$Result"
+            if ($Target.tab) {
+                try {
+                    $Tab = Get-AlektorTab $Exact $Target.tab
+                    if ($Tab) { $Tab.Select(); Write-AlektorLog 'source tab selected' }
+                    else { Write-AlektorLog 'source tab unavailable' }
+                } catch { Write-AlektorLog 'source tab unavailable' $_ }
+            }
+            return
+        }
         $Target.PSObject.Properties.Remove('pid')
     }
     $Window = Find-AlektorWindow $Target
@@ -316,10 +358,12 @@ public class AlektorCard : System.Windows.Forms.Form {
         Write-AlektorLog "card visible and topmost timeout=$Seconds"
         # Withdraw the unconfirmed toast only after its replacement is
         # visible, so two persistent copies cannot linger in the shell.
-        try {
-            [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-            [Windows.UI.Notifications.ToastNotificationManager]::History.Remove($Data.uri.Substring(13,16), 'Alektor', 'Alektor.Notify')
-        } catch { Write-AlektorLog 'toast withdrawal unavailable' $_ }
+        if (!$Data.target.sensor) {
+            try {
+                [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+                [Windows.UI.Notifications.ToastNotificationManager]::History.Remove($Data.uri.Substring(13,16), 'Alektor', 'Alektor.Notify')
+            } catch { Write-AlektorLog 'toast withdrawal unavailable' $_ }
+        }
         if (!(Test-Path -LiteralPath $env:ALEKTOR_TARGET_FILE)) { return }
         $Timer = Start-AlektorCardTimer $Form $Seconds
         if (!$Timer) {
@@ -335,6 +379,13 @@ public class AlektorCard : System.Windows.Forms.Form {
     }
     if ($Choice.Open) {
         try {
+            # Run from the clicked card when it already holds a validated HWND.
+            # Extension clicks must return through the broker to reach that tab.
+            if ($Data.target.sensor -and !$Data.target.background -and (Get-AlektorSensorWindow $Data.target)) {
+                Remove-Item -LiteralPath $env:ALEKTOR_TARGET_FILE -ErrorAction SilentlyContinue
+                Open-AlektorTarget $Data.target
+                return
+            }
             Start-Process -FilePath $env:ALEKTOR_NODE -WindowStyle Hidden -ArgumentList ('"' + $env:ALEKTOR_CLI + '" _open ' + $Data.uri)
         } catch { Write-AlektorLog 'card activation failed' $_ }
     } else {
@@ -404,8 +455,13 @@ if ($Action -eq 'Card') {
     # Use the same foreground snapshot as the toast, even if the user
     # switched windows while Windows was trying to display the banner.
     try {
-        $Snapshot = [IO.File]::ReadAllText($env:ALEKTOR_TARGET_FILE) | ConvertFrom-Json
-        if ($Snapshot.foregroundSeconds -eq 5) { $Seconds = 5 }
+        if ($Data.target.sensor) {
+            # Sensor activation files deliberately contain no window metadata.
+            $Seconds = Get-AlektorSensorTimeout $Data.target
+        } else {
+            $Snapshot = [IO.File]::ReadAllText($env:ALEKTOR_TARGET_FILE) | ConvertFrom-Json
+            if ($Snapshot.foregroundSeconds -eq 5) { $Seconds = 5 }
+        }
     } catch { Write-AlektorLog 'card snapshot unavailable' $_ }
     try {
         Show-AlektorCard $Data $Seconds

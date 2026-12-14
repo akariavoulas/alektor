@@ -37,6 +37,7 @@ const DEFAULTS = {
   topic: '', // secret ntfy topic (random by default)
   language: 'en',
   minSeconds: 0, // "done" alerts only for tasks that ran at least this long (0 = always alert)
+  phonePlatform: 'ios', // Android uses verified HTTPS App Links where available.
   exactPhoneLinks: false, // opt into supported conversation links on sensor installs
   desktopPopup: true, // also show a desktop notification when possible
   approvalRepeat: 2, // phone alerts sent for each approval request (each one rings + vibrates)
@@ -115,13 +116,14 @@ function privateAlert(cfg, p) {
   if (p.source === 'hook' && Object.hasOwn(Hooks, p.kind) && !['VS Code', 'Windsurf', 'Cursor', 'Zed'].includes(app))
     app = ['codex', 'codex-hook'].includes(p.kind) ? 'Codex' : Hooks[p.kind];
   const event = p.event === 'approval' ? 'approval' : 'done';
-  const agent = p.kind === 'claude' ? 'Claude' : ['codex', 'codex-hook'].includes(p.kind) ? 'Codex' : app;
+  const agent = p.kind === 'claude' ? 'Claude' : ['codex', 'codex-hook'].includes(p.kind) ? 'Codex' :
+    p.kind === 'gemini' ? 'Gemini' : p.kind === 'copilot' ? 'GitHub Copilot' : app;
   const fallback = agent === 'Claude' && p.channel === 'code' ? 'claude://code' :
     apps.get(agent)?.[2] || target({}, p.kind || app, {}).homeUrl;
   const url = cfg.exactPhoneLinks === true ? conversation(agent, p.target.url) : undefined;
   const title = app + ' · ' + (event === 'approval' ? t(cfg).approvalTitle : t(cfg).doneTitle);
   return { event, channel: p.channel, app, title, message: app, target: p.target,
-    phoneTarget: { url, homeUrl: fallback }, source: p.source, sensor: p.sensor };
+    phoneTarget: { url, homeUrl: fallback, agent }, source: p.source, sensor: p.sensor };
 }
 
 async function notify(p = {}, worker = false) {
@@ -141,7 +143,8 @@ async function notify(p = {}, worker = false) {
   const trace = step => logStep(step, p.deliveryId);
   p.target ||= target(p);
   const body = alertBody(cfg, p);
-  trace('alert ' + (p.channel || 'manual') + ' app=' + p.target.app + ' link=' + (p.target.url ? 'exact' : 'home'));
+  if (p.sensor) trace('event ' + (apps.has(p.app) ? p.app : 'Agent') + ' ' + p.event);
+  else trace('alert ' + (p.channel || 'manual') + ' app=' + p.target.app + ' link=' + (p.target.url ? 'exact' : 'home'));
   const local = mode === 'sound' || mode === 'both';
   const push = mode === 'push' || mode === 'both';
   // Start the request and all repeats before creating the WAV or popup.

@@ -29,6 +29,11 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == BrowserBridge.Origin)
+        {
+            BrowserBridge.Run().GetAwaiter().GetResult();
+            return;
+        }
         if (args is ["--repair-shortcut"])
         {
             // Fixed per-user destination, no user-supplied path or shell command.
@@ -76,7 +81,7 @@ internal static class Program
                 Output(item);
         });
         var watcher = new AutomationWatcher(profiles, Report);
-        var notifications = new Notifications(profiles, Report, action => view.BeginInvoke(action));
+        var notifications = new Notifications(profiles, Report);
         var thread = new Thread(() => {
             try { watcher.Run(); }
             catch (Exception ex)
@@ -124,6 +129,7 @@ internal static class Program
                             Refresh();
                         }
                         else if (line == "pipe-ready" || line.StartsWith("pipe-error ")) view.Connection(line);
+                        else if (line.StartsWith("browser ")) view.Extension(line.Split(' '));
                         else if (line.StartsWith("hook ")) view.Hook(line.Split(' '));
                         else if (line.StartsWith("event ")) view.Delivered(line.Split(' '));
                     });

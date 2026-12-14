@@ -8,6 +8,27 @@ $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\Alektor'
 $IdentityKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Alektor'
 . (Join-Path $PSScriptRoot 'delivery.ps1')
 . (Join-Path $PSScriptRoot 'tray.ps1')
+# Register the local bridge only. Installing the extension itself is opt-in.
+function Set-AlektorBrowserHost([bool]$Enable) {
+    $HostFile = Join-Path $InstallDir 'browser-host.json'
+    $Name = 'org.alektor.background'
+    if ($Enable) {
+        $Json = @{ name=$Name; description='Alektor background tabs'; type='stdio'
+            path=(Join-Path $InstallDir 'Alektor.Sensor.exe')
+            allowed_origins=@('chrome-extension://iijnkhnhlcjoifhbdglecjlkkpjalggi/')
+        } | ConvertTo-Json
+        [IO.File]::WriteAllText($HostFile, $Json, (New-Object Text.UTF8Encoding($false)))
+    }
+    foreach ($Browser in 'Google\Chrome','Microsoft\Edge') {
+        $Key = "HKCU:\Software\$Browser\NativeMessagingHosts\$Name"
+        $Current = Get-Item -LiteralPath $Key -ErrorAction SilentlyContinue
+        if ($Current -and $Current.GetValue('') -ne $HostFile) { continue }
+        if ($Enable) {
+            if (!$Current) { New-Item -Path $Key -Force | Out-Null }
+            Set-Item -LiteralPath $Key -Value $HostFile
+        } elseif ($Current) { Remove-Item -LiteralPath $Key -Force }
+    }
+}
 function Remove-AlektorIdentity {
     $Installed = (Get-ItemProperty $IdentityKey -ErrorAction SilentlyContinue).SensorPackage
     if ($Installed -notmatch '^Alektor\.Sensor_[\d.]+_neutral__[\w]+$') { return }
@@ -61,6 +82,7 @@ function Install-AlektorSensor {
 try {
     if ($Uninstall) {
         Stop-AlektorTray
+        Set-AlektorBrowserHost $false
         Remove-AlektorIdentity
         $Cli = Join-Path $env:USERPROFILE '.alektor\alektor.js'
         if (Test-Path -LiteralPath $Cli) {
@@ -88,6 +110,7 @@ try {
     & node.exe $Cli setup --installer --sensor
     if ($LASTEXITCODE) { throw 'Αποτυχία εγκατάστασης του Alektor.' }
     Install-AlektorSensor
+    try { Set-AlektorBrowserHost $true } catch { Write-AlektorLog 'optional browser bridge unavailable' $_ }
     & node.exe $Cli desktop-install
     if ($LASTEXITCODE) { throw 'Desktop installation failed.' }
     & node.exe (Join-Path $PSScriptRoot 'pair.js')

@@ -23,6 +23,10 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
     private IUIAutomationCacheRequest cache = null!;
     private IUIAutomationCondition controls = null!;
     private volatile int channels;
+    // Retain provider handles, never tab titles, URLs or document content.
+    private sealed record Background(Observation Origin, Agent Agent, AgentTurn Turn,
+        IUIAutomationElement Page, IUIAutomationElement? Tab, long Since);
+    private readonly Dictionary<(long Window, string App, string Scope), Background> pending = [];
     public long Heartbeat = Environment.TickCount64;
     public void Enable(int mask) => channels = mask;
 
@@ -44,6 +48,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         public Agent? Agent;
         public volatile Agent? Active;
         public AgentTurn? Turn;
+        public IUIAutomationElement? Page, TabElement;
         public bool Browser, Detached;
         public Observation? Last;
         public ClaudeReply? Reply;
@@ -111,7 +116,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
             api.CreatePropertyCondition(Name, "Address and search bar"),
             api.CreatePropertyCondition(Name, "Γραμμή διευθύνσεων και αναζήτησης")
         ]));
-        long discovery = 0;
+        long discovery = 0, nextBackground = 0;
         int previous = 0;
         while (true)
         {
@@ -123,6 +128,11 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
                 Discover(mask, selection);
                 previous = mask;
                 discovery = now + 2000;
+            }
+            if (mask != 0 && now >= nextBackground)
+            {
+                CheckBackground(now);
+                nextBackground = now + 2200;
             }
             foreach (var (hwnd, surface) in watched)
             {
@@ -156,16 +166,28 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
     {
         var visible = new Dictionary<nint, int>();
         if (mask != 0) EnumWindows((hwnd, _) => {
-            if (IsWindowVisible(hwnd)) { GetWindowThreadProcessId(hwnd, out int id); visible[hwnd] = id; }
+            // Some application-mode browsers hide their top-level HWND instead
+            // of minimizing it. Never discover new hidden windows.
+            if (IsWindowVisible(hwnd) || watched.TryGetValue(hwnd, out var existing) && existing.Profile == null &&
+                (existing.Active != null || pending.Keys.Any(k => k.Window == hwnd)))
+            { GetWindowThreadProcessId(hwnd, out int id); visible[hwnd] = id; }
             return true;
         }, 0);
+        foreach (var (key, b) in pending.ToArray())
+            if ((b.Agent.Bit & mask) == 0 || !visible.TryGetValue((nint)key.Window, out int pid) || pid != b.Origin.Pid ||
+                Environment.TickCount64 - b.Since > 30 * 60_000)
+            {
+                report(b.Origin with { State = "lost", Controls = null });
+                pending.Remove(key);
+            }
         foreach (var (hwnd, s) in watched.ToArray())
         {
             if (!s.Detached && visible.GetValueOrDefault(hwnd) == s.Pid &&
                 (s.Browser || (mask & (s.Agent?.Bit ?? 1)) != 0) &&
                 (s.Agent?.Generic != true || s.Last?.State is "running" or "settling" || hwnd == GetForegroundWindow()))
                 continue;
-            Lost(s);
+            if (s.Detached && s.Profile == null) Park(s);
+            else Lost(s);
             watched.Remove(hwnd);
             Try(() => api.RemoveStructureChangedEventHandler(s.Root, s));
             Try(() => api.RemovePropertyChangedEventHandler(s.Root, s));
@@ -175,7 +197,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         }
         foreach (var (hwnd, pid) in visible)
         {
-            if (watched.ContainsKey(hwnd)) continue;
+            if (watched.ContainsKey(hwnd) || !IsWindowVisible(hwnd)) continue;
             Try(() => {
                 string name = "";
                 Try(() => {
@@ -280,8 +302,9 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         return false;
     }
 
-    private (Agent? Agent, IUIAutomationElement? Page, string Scope) Browser(IUIAutomationElement root)
+    private (Agent? Agent, IUIAutomationElement? Page, string Scope) Browser(IUIAutomationElement root, out IUIAutomationElement? selected)
     {
+        selected = null;
         // Use the outer, visible document. Never read a page edit, caption,
         // text pattern, tab name, response text or non-URL document content.
         var doc = root.FindFirst(Descendants, visibleDocs);
@@ -309,15 +332,91 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         });
         var result = catalog.Route(address, document);
         var tab = root.FindFirst(Descendants, api.CreateAndCondition(Type(Tab), api.CreatePropertyCondition(Selected, true)));
-        string scope = tab != null && OutsidePage(tab, root) ? string.Join(".", tab.GetRuntimeId()) + "-" : "";
+        selected = tab != null && OutsidePage(tab, root) ? tab : null;
+        string scope = selected != null ? string.Join(".", selected.GetRuntimeId()) + "-" : "";
         return (result, doc, scope + string.Join(".", doc.GetRuntimeId()));
+    }
+
+    private void Park(Surface s)
+    {
+        var last = s.Last;
+        if (last?.State is "hidden" or "nodocument" or "noaddress" or "unavailable" or "idle")
+        { s.Last = null; return; }
+        if (last == null || s.Active is not { Generic: false } agent || s.Page == null ||
+            s.Turn is not { Pending: true } turn || s.Aborted != 0 || pending.Count >= 32)
+        { Lost(s); return; }
+        turn.Suspend();
+        pending[(last.Window, last.App, last.Scope)] =
+            new(last, agent, turn, s.Page, s.TabElement, Environment.TickCount64);
+        report(last with { State = "background", Controls = null });
+        s.Last = null;
+        s.Active = null;
+        s.Turn = null;
+        s.Page = s.TabElement = null;
+    }
+
+    private void CheckBackground(long now)
+    {
+        foreach (var b in pending.Values.ToArray())
+        {
+            if ((channels & b.Agent.Bit) == 0) continue;
+            try
+            {
+                var evidence = new AgentEvidence(profiles, b.Agent);
+                if (b.Tab != null)
+                {
+                    if (string.Join(".", b.Tab.GetRuntimeId()) != b.Origin.Tab) continue;
+                    // ItemStatus only. A changed page title, loading spinner or
+                    // attention indicator cannot distinguish success from failure.
+                    var status = b.Tab.GetCurrentPropertyValue(30026) as string;
+                    evidence.Include(false, status);
+                    if (evidence.Failed || evidence.Cancelled || evidence.Approval || evidence.Done)
+                    {
+                        PublishBackground(b, evidence, now);
+                        continue;
+                    }
+                }
+                // Query the original page only, never the newly selected tab.
+                // Some providers keep the document alive when minimized.
+                if (b.Origin.Scope.Length > 0)
+                {
+                    string prefix = b.Origin.Tab == null ? "" : b.Origin.Tab + "-";
+                    if (prefix + string.Join(".", b.Page.GetRuntimeId()) != b.Origin.Scope) continue;
+                }
+                var controlsNow = b.Page.FindAllBuildCache(Descendants, controls, cache);
+                for (int i = controlsNow.Length - 1; i >= 0; --i)
+                {
+                    var c = controlsNow.GetElement(i);
+                    evidence.Include(c.CachedControlType == Button, c.CachedName, c.CachedIsEnabled != 0, c.CachedAutomationId);
+                }
+                PublishBackground(b, evidence, now);
+            }
+            catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
+            { b.Turn.Suspend(); }
+        }
+    }
+
+    private void PublishBackground(Background b, AgentEvidence evidence, long now)
+    {
+        if (evidence.Running && !evidence.Approval && !evidence.Cancelled && !evidence.Failed)
+        {
+            b.Turn.Update(evidence, now, false);
+            b.Turn.Suspend();
+            return;
+        }
+        if (!evidence.Done && !evidence.Approval && !evidence.Cancelled && !evidence.Failed &&
+            !evidence.Ready) { b.Turn.Suspend(); return; }
+        var state = b.Turn.Update(evidence, now, false);
+        if (state is "unknown" or "ready" or "running") return;
+        report(b.Origin with { Source = "uia", State = state, Controls = evidence.Controls });
+        if (!b.Turn.Pending) pending.Remove((b.Origin.Window, b.Origin.App, b.Origin.Scope));
     }
 
     private void Inactive(nint hwnd, Surface s, string state, Agent? agent = null)
     {
         string id = (agent ?? s.Agent)?.Id ?? "Browser";
         if (s.Last?.State == state && s.Last.App == id) return;
-        Lost(s);
+        Park(s);
         if (s.Browser && s.InvokeSubscribed)
         {
             Try(() => api.RemoveAutomationEventHandler(Invoke, s.Root, s));
@@ -335,7 +434,8 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
             if (s.Last?.State != "hidden") Inactive(hwnd, s, "hidden", s.Active);
             return;
         }
-        var (agent, page, scope) = s.Browser ? Browser(s.Root) : (s.Agent, s.Root, "");
+        IUIAutomationElement? selected = null;
+        var (agent, page, scope) = s.Browser ? Browser(s.Root, out selected) : (s.Agent, s.Root, "");
         if (agent == null) { Inactive(hwnd, s, "noaddress"); return; }
         if ((channels & agent.Bit) == 0) { Inactive(hwnd, s, "idle"); return; }
         if (page == null) { Inactive(hwnd, s, "nodocument", agent); return; }
@@ -347,9 +447,17 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         if (Interlocked.Exchange(ref s.Navigation, 0) != 0 ||
             s.Last?.App != agent.Id || s.Last.Scope != scope)
         {
-            Lost(s);
+            if (s.Browser) Park(s);
+            else Lost(s);
             Interlocked.Exchange(ref s.Aborted, 0);
         }
+        if (pending.Remove((hwnd, agent.Id, scope), out var prior) && prior.Origin.Pid == s.Pid)
+        {
+            s.Turn = prior.Turn;
+            s.Turn.Suspend();
+        }
+        s.Page = page;
+        s.TabElement = selected;
         s.Active = agent;
         SubscribeInvoke(s);
         var buttons = page.FindAllBuildCache(Descendants, agent.Generic ? genericControls : controls, cache);
@@ -367,12 +475,12 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
                 if (page.FindFirst(Descendants, chatComposer) != null) evidence.EmptyComposer();
             });
         if (Volatile.Read(ref s.Navigation) != 0 || !IsWindowVisible(hwnd) || IsIconic(hwnd))
-        { Lost(s); return; }
+        { Park(s); return; }
         bool aborted = Interlocked.Exchange(ref s.Aborted, 0) != 0;
         bool hint = Interlocked.Exchange(ref s.Completed, 0) != 0;
         string state = (s.Turn ??= new AgentTurn()).Update(evidence, Environment.TickCount64, agent.Generic, aborted);
         var obs = new Observation(agent.Id, state, hint ? "uia5" : "uia", s.Pid, hwnd, scope, Process: s.Process)
-            { Controls = evidence.Controls };
+            { Controls = evidence.Controls, Tab = selected == null ? null : string.Join(".", selected.GetRuntimeId()) };
         if (obs != s.Last || state is "running" or "ready" or "settling" or "complete") report(obs);
         s.Last = obs;
         if (agent.Generic && state is "complete" or "cancelled" or "failed" or "ready")

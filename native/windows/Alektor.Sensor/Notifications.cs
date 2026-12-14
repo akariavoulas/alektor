@@ -4,23 +4,31 @@ using Windows.UI.Notifications.Management;
 
 namespace Alektor.Sensor;
 
-internal sealed class Notifications(Profiles profiles, Action<Observation> report, Action<Action> dispatch)
+internal sealed class Notifications(Profiles profiles, Action<Observation> report)
 {
     public string Status { get; private set; } = "Unspecified";
     public string Permission { get; private set; } = "Unspecified";
     public string? ErrorCode { get; private set; }
     public string? Operation { get; private set; }
-    private UserNotificationListener? listener;
     private ListenerPolicy policy = new();
     private FreshNotifications fresh = new(DateTimeOffset.UtcNow);
-    private bool chat, code, subscribed, received, pending;
+    private int mask;
+    private bool pending, observed;
 
     internal static bool Identified
     {
-        get { try { return Package.Current.Id.Name == "Alektor.Sensor"; } catch { return false; } }
+        get
+        {
+            try
+            {
+                var id = Package.Current.Id;
+                return id.Name == "Alektor.Sensor" && AppInfo.Current.AppUserModelId == id.FamilyName + "!Sensor";
+            }
+            catch { return false; }
+        }
     }
 
-    // Only on a visible UI thread, never as part of background reconnection.
+    // Consent must be requested on the visible STA. Reads do not require a UI.
     public static async Task<string> Request()
     {
         if (!Identified) return "identity";
@@ -28,150 +36,103 @@ internal sealed class Notifications(Profiles profiles, Action<Observation> repor
         catch { return "error"; }
     }
 
-    private void Disconnect()
-    {
-        var old = listener;
-        listener = null;
-        bool detach = subscribed;
-        subscribed = received = false;
-        fresh = new(DateTimeOffset.UtcNow);
-        if (old != null && detach)
-        {
-            try { old.NotificationChanged -= OnChange; }
-            catch { /* The disconnected RPC server may no longer own the token. */ }
-        }
-    }
-
     public void Retry()
     {
-        Disconnect();
+        fresh = new(DateTimeOffset.UtcNow);
+        observed = false;
         policy = new();
         Operation = ErrorCode = null;
         Status = "Unspecified";
     }
 
-    private void Failure(string operation, Exception ex)
-    {
-        Disconnect();
-        policy.Failed(Environment.TickCount64);
-        Operation = operation;
-        ErrorCode = $"0x{ex.HResult:X8}";
-        Status = policy.Paused ? "paused" : "fallback";
-    }
-
-    private bool Allowed(UserNotificationListener current)
-    {
-        var access = current.GetAccessStatus();
-        Permission = access.ToString();
-        if (access == UserNotificationListenerAccessStatus.Allowed) return true;
-        Disconnect();
-        Status = Permission;
-        Operation = ErrorCode = null;
-        return false;
-    }
-
-    // State is confined to the WinForms thread. Only one snapshot may be in
-    // flight. A switch change or a permission change invalidates its results.
     public void Refresh(bool watchChat, bool watchCode)
     {
-        if (chat != watchChat || code != watchCode)
+        int enabled = (watchChat ? 1 : 0) | (watchCode ? 2 : 0);
+        if (enabled != mask)
         {
-            chat = watchChat;
-            code = watchCode;
-            fresh = new(DateTimeOffset.UtcNow);
-            received = false;
+            mask = enabled;
+            Retry();
         }
-        if (!chat && !code)
-        {
-            if (listener != null) Disconnect();
-            Status = "idle";
-            return;
-        }
-        if (policy.Paused) { Status = "paused"; return; }
+        if (mask == 0) { Status = "idle"; return; }
         if (pending || !policy.Due(Environment.TickCount64)) return;
         if (!Identified) { Status = Permission = "identity"; return; }
-        string step = "current";
-        try
-        {
-            listener ??= UserNotificationListener.Current;
-            step = "access";
-            if (!Allowed(listener)) return;
-            if (policy.Polling)
-            {
-                _ = Poll(listener, fresh);
-                return;
-            }
-            if (!subscribed)
-            {
-                step = "subscribe";
-                listener.NotificationChanged += OnChange;
-                subscribed = true;
-            }
-            Status = received ? "receiving" : "listening";
-        }
-        catch (Exception ex) { Failure(step, ex); }
+        _ = Poll(fresh, mask);
     }
 
-    private async Task Poll(UserNotificationListener current, FreshNotifications session)
+    // NotificationChanged can bring down the notification platform on some
+    // desktop hosts (RPC_S_CALL_FAILED / WPN_E_PLATFORM_UNAVAILABLE). Never
+    // subscribe before taking a snapshot or reuse that failed RPC connection.
+    // Read and release WinRT objects on the thread pool. Only fixed labels,
+    // timestamps and notification IDs cross back to the WinForms STA.
+    private sealed record Item(uint Id, DateTimeOffset Created, Observation? Event);
+    private async Task Poll(FreshNotifications session, int enabled)
     {
         pending = true;
-        string step = "snapshot";
+        string step = "current", access = "Unspecified";
         try
         {
-            var items = await current.GetNotificationsAsync(NotificationKinds.Toast).AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(8));
-            if (session != fresh) return;
-            step = "access";
-            if (!Allowed(current)) return;
-            var now = DateTimeOffset.UtcNow;
-            foreach (var toast in items)
-            {
-                try
+            var results = await Task.Run(async () => {
+                var listener = UserNotificationListener.Current;
+                step = "access";
+                access = listener.GetAccessStatus().ToString();
+                var batch = new List<Item>();
+                if (access != "Allowed") return batch;
+                step = "snapshot";
+                using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                var items = await listener.GetNotificationsAsync(NotificationKinds.Toast)
+                    .AsTask(cancel.Token).ConfigureAwait(false);
+                step = "access";
+                access = listener.GetAccessStatus().ToString();
+                if (access != "Allowed") return batch;
+                step = "read";
+                var now = DateTimeOffset.UtcNow;
+                foreach (var toast in items)
                 {
-                    if (session.Accept(toast.Id, toast.CreationTime, now)) Inspect(toast);
+                    try
+                    {
+                        var created = toast.CreationTime;
+                        if (!session.Candidate(toast.Id, created, now)) continue;
+                        var id = toast.AppInfo?.AppUserModelId;
+                        if (string.IsNullOrEmpty(id) || id == "Alektor.Notify") continue;
+                        Observation? item = null;
+                        if (profiles.FromToast(id) != null || WebToast.Browser(id) != null)
+                        {
+                            var binding = toast.Notification.Visual.GetBinding(KnownNotificationBindings.ToastGeneric);
+                            if (binding != null)
+                                item = WebToast.Classify(profiles, id, binding.GetTextElements().Select(t => t.Text),
+                                    toast.Id.ToString(), enabled);
+                        }
+                        batch.Add(new(toast.Id, created, item));
+                    }
+                    catch { /* An app can withdraw one toast during enumeration. */ }
                 }
-                catch { /* One withdrawn toast must not invalidate the snapshot. */ }
-            }
+                return batch;
+            }).WaitAsync(TimeSpan.FromSeconds(10));
+            if (session != fresh) return;
+            Permission = access;
             policy.SnapshotSucceeded();
             Operation = ErrorCode = null;
-            Status = received ? "polled" : "polling";
+            if (access != "Allowed") { Status = access; observed = false; fresh = new(DateTimeOffset.UtcNow); return; }
+            Status = observed ? "polled" : "polling";
+            foreach (var item in results)
+                if (session.Accept(item.Id, item.Created, DateTimeOffset.UtcNow))
+                {
+                    observed = true;
+                    Status = "polled";
+                    if (item.Event != null) report(item.Event);
+                }
         }
-        catch (Exception ex) { if (session == fresh) Failure(step, ex); }
+        catch (Exception ex)
+        {
+            if (session != fresh) return;
+            fresh = new(DateTimeOffset.UtcNow);
+            observed = false;
+            policy.Failed(Environment.TickCount64);
+            Permission = access;
+            Operation = step;
+            ErrorCode = $"0x{ex.HResult:X8}";
+            Status = policy.Paused ? "paused" : "fallback";
+        }
         finally { pending = false; }
-    }
-
-    private void OnChange(UserNotificationListener sender, UserNotificationChangedEventArgs e)
-    {
-        if (e.ChangeKind != UserNotificationChangedKind.Added) return;
-        uint id = e.UserNotificationId;
-        dispatch(() => {
-            if (!subscribed || listener == null) return;
-            string step = "access";
-            try
-            {
-                if (!Allowed(listener)) return;
-                step = "read";
-                var toast = listener.GetNotification(id);
-                if (toast != null && fresh.Accept(id, toast.CreationTime, DateTimeOffset.UtcNow))
-                    Inspect(toast);
-            }
-            catch (Exception ex) when (ex.HResult is unchecked((int)0x800706BE) or unchecked((int)0x803E0105))
-            { Failure(step, ex); }
-            catch { /* The app may already have withdrawn its notification. */ }
-        });
-    }
-
-    private void Inspect(UserNotification toast)
-    {
-        var id = toast.AppInfo?.AppUserModelId;
-        if (string.IsNullOrEmpty(id) || id == "Alektor.Notify") return;
-        received = true;
-        var app = profiles.FromToast(id);
-        if (app == null || !(app.Channel == "chat" ? chat : code)) return;
-        var binding = toast.Notification.Visual.GetBinding(KnownNotificationBindings.ToastGeneric);
-        // Never serialize the binding or its text.
-        string state = binding == null ? "unclassified" :
-            Evidence.Toast(profiles, binding.GetTextElements().Select(item => item.Text));
-        report(new(app.Id, state, "toast", Scope: toast.Id.ToString()));
     }
 }

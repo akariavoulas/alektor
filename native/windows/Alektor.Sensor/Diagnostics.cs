@@ -65,7 +65,7 @@ internal sealed class Diagnostics : Form
         foreach (var id in catalog.Hooks.Values) Row(id, "Hook");
         foreach (var browser in catalog.Browsers.Values) Row("Browser", browser, browser);
         layout.Controls.Add(new Label { AutoSize = true, Text =
-            "UIA · Selected tab per visible window only. Hidden or minimized tabs may be missed. / Μόνο η επιλεγμένη καρτέλα. Οι κρυφές ή ελαχιστοποιημένες μπορεί να χαθούν." });
+            "Hidden tabs need live controls, a site notification or the optional extension. / Κρυφές καρτέλες · χρειάζονται ενεργά στοιχεία, ειδοποίηση ή επέκταση." });
         SetMask(0);
         FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
     }
@@ -80,6 +80,7 @@ internal sealed class Diagnostics : Form
 
     static string LabelFor(string state) => state switch {
         "found" => "Window found / Βρέθηκε παράθυρο",
+        "background" => "Waiting in background / Αναμονή στο παρασκήνιο",
         "hidden" => "Hidden or minimized / Κρυφό ή ελαχιστοποιημένο",
         "unavailable" => "UIA unavailable / Αδυναμία ανάγνωσης UIA",
         "noaddress" => "No active URL / Δεν φαίνεται διεύθυνση",
@@ -167,7 +168,7 @@ internal sealed class Diagnostics : Form
                 UpdateRow("Browser", source);
             }
             if (item.App == "Browser") return;
-            if (item.Controls != null || item.State is "unavailable" or "hidden" or "nodocument")
+            if (item.Controls != null || item.State is "background" or "unavailable" or "hidden" or "nodocument")
             {
                 // Only canonical matches from Evidence, on transitions, local to this computer.
                 try
@@ -182,9 +183,15 @@ internal sealed class Diagnostics : Form
         }
         Add(item.App, item.State, browser == null ? item.Source : item.Source + " · " + browser, item.Controls);
     }
+    public void Extension(string[] data)
+    {
+        if (data.Length != 3 || catalog.Browser(data[1]) is not { } browser) return;
+        var app = data[2].Replace('_', ' ');
+        if (EnabledFor(app)) Add(app, "found", "Extension · " + browser);
+    }
     public void Delivered(string[] data)
     {
-        if (data.Length != 4 || data[3] is not ("hook" or "mcp" or "uia" or "uia5" or "toast")) return;
+        if (data.Length != 4 || data[3] is not ("hook" or "mcp" or "uia" or "uia5" or "toast" or "extension")) return;
         string app = data[1].Replace('_', ' ');
         if (EnabledFor(app)) Add(app, data[2], "✓ " + data[3]);
     }

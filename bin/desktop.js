@@ -144,10 +144,12 @@ async function activate(uri) {
   if (target.sensor) {
     target.deliveryId = 'sensor';
     const live = await require('./event-broker').request({ open: uri.split(':')[1] });
+    if (live?.opened === true) return;
     if (Number.isSafeInteger(live?.hwnd) && Number.isSafeInteger(live?.pid)) {
       target.hwnd = live.hwnd;
       target.pid = live.pid;
       target.process = live.process;
+      target.tab = live.tab;
     }
   }
   logStep('desktop activation', target.deliveryId);
@@ -288,10 +290,16 @@ function launchCard(env, trace) {
 
 async function windowsPopup({ title, message, target, channel, deliveryId }, invoke = run, fallback = launchCard) {
   const trace = step => logStep('desktop ' + step, deliveryId);
+  if (disabled(channel)) return;
   const uri = saveActivation({ ...target, deliveryId });
   const env = { ...process.env, ALEKTOR_TOAST: JSON.stringify({ title, message, uri, target: { ...target, deliveryId } }),
     ALEKTOR_TARGET_FILE: path.join(pending, uri.split(':')[1]), ALEKTOR_DELIVERY_ID: deliveryId || '-',
     ALEKTOR_NODE: process.execPath, ALEKTOR_CLI: path.join(__dirname, 'alektor.js') };
+  // A native banner has no persistent-card guarantee, even when UIA sees it.
+  if (target.sensor) {
+    trace('direct card');
+    return fallback(env, trace);
+  }
   trace('toast request');
   // A separate watchdog covers WinRT exceptions, silent suppression, a
   // hung UI Automation provider, or a worker dying before returning status.

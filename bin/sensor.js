@@ -153,6 +153,42 @@ function launchHelper() {
   return spawn(executable, ['--watch'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
 }
 
+// Only a connected native messaging host can receive an opaque tab activation.
+// Keep the browser's real tab ID, page URL and window title out of this process.
+function browserSession(socket, broker, switches, diagnostic) {
+  let mask = -1;
+  function refresh() {
+    const next = switches();
+    if (mask !== next) socket.write(JSON.stringify({ mask: mask = next }) + '\n');
+  }
+  refresh();
+  const timer = setInterval(refresh, 1000);
+  socket.once('close', () => clearInterval(timer));
+  let buffer = '';
+  socket.on('data', chunk => {
+    buffer += chunk;
+    if (buffer.length > 8192) return socket.destroy();
+    while (buffer.includes('\n')) {
+      const index = buffer.indexOf('\n');
+      let msg;
+      try { msg = JSON.parse(buffer.slice(0, index)); } catch { return socket.destroy(); }
+      buffer = buffer.slice(index + 1);
+      if (!msg || typeof msg.key !== 'string' || !/^[a-f0-9]{32}$/.test(msg.key) ||
+          !['chrome', 'msedge'].includes(msg.browser) || !(channelBit(msg.app) & mask)) continue;
+      if (msg.event === 'connected') {
+        diagnostic('browser ' + msg.browser + ' ' + msg.app.replaceAll(' ', '_'));
+        continue;
+      }
+      const key = msg.key;
+      broker.extension(msg, () => {
+        if (socket.destroyed || !socket.writable) return false;
+        socket.write(JSON.stringify({ open: key }) + '\n');
+        return true;
+      }).catch(() => log('extension delivery failed'));
+    }
+  });
+}
+
 function start(launch = launchHelper) {
   log('broker started');
   const { loadConfig, notify } = require('./alektor');
@@ -164,6 +200,7 @@ function start(launch = launchHelper) {
       supervisor.send(line);
     },
   });
+  const sessions = new Set();
   let server, reconnect, pipeError, closing = false, current = 'helper-starting';
   const write = line => { if (!closing) process.stdout.write(line + '\n'); };
   const publish = () => write(current.startsWith('helper-') || current.startsWith('uia-error') ?
@@ -189,7 +226,13 @@ function start(launch = launchHelper) {
       publish();
       if (error) reconnect = setTimeout(connect, 15000);
     }
-    try { server = listen(broker.decide, undefined, report); }
+    try {
+      server = listen(broker.decide, undefined, report, socket => {
+        sessions.add(socket);
+        socket.once('close', () => sessions.delete(socket));
+        browserSession(socket, broker, mask, line => supervisor.send(line));
+      });
+    }
     catch (error) { report(error); }
   }
   const commands = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -214,6 +257,7 @@ function start(launch = launchHelper) {
     clearInterval(heartbeat);
     clearInterval(hookTimer);
     clearTimeout(reconnect);
+    for (const socket of sessions) socket.destroy();
     server?.close();
     supervisor.close();
   }
@@ -228,4 +272,4 @@ if (require.main === module) {
   process.on('uncaughtExceptionMonitor', e => log('broker failure ' + safeCode(e)));
   start();
 }
-module.exports = { hookStatus, start, supervise, mask, executable };
+module.exports = { browserSession, hookStatus, start, supervise, mask, executable };
