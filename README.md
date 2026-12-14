@@ -34,9 +34,9 @@ Setup finds supported local agents, backs up their settings, configures hooks an
 
 **Στο κινητό** · iPhone: εγκατάστησε τη δωρεάν εφαρμογή Bark, άνοιξέ την, αντίγραψε τη διεύθυνση που δείχνει και τρέξε στον υπολογιστή `alektor config barkKey <διεύθυνση>`. Android: εγκατάστησε το ntfy, τρέξε `alektor config phonePlatform android`, πάτησε **+** και βάλε το μυστικό topic που δείχνει η εγκατάσταση. Μετά άνοιξε το θέμα, πάτησε το μενού, **Subscription settings**, και άναψε το **Instant delivery**: χωρίς αυτό οι ειδοποιήσεις αργούν ή δεν έρχονται. iPhone και Android μαζί: τρέξε `alektor config phonePlatform both`. Επίτρεψε ήχο και ειδοποιήσεις στην οθόνη κλειδώματος. Πάτησε OK για δοκιμή. Η συνδρομή στο κινητό και τυχόν εγκρίσεις της εφαρμογής ανήκουν στον χρήστη.
 
-## Supported agents in the Windows 2.6.0.6 test build
+## Supported agents in Windows 2.6.0
 
-This is a draft. The download links above still point to the published release. **Laptop** means the owner saw a real alert with 2.6.0.3 or 2.6.0.4. Revision 6 repairs the Windows card launch and the iPhone link for ChatGPT and Codex. Both were checked on the owner's laptop and iPhone. The other new background and mobile behavior still needs laptop and phone verification. **Simulated** means the new code was exercised with synthetic controls or host events. Every simulated surface is experimental, including the Store version of ChatGPT. A profile cannot guarantee that a given version of an app exposes those controls.
+**Laptop** means the owner saw a real alert with 2.6.0.3 or 2.6.0.4. Revision 6 repairs the Windows card launch and the iPhone link for ChatGPT and Codex. Both were checked on the owner's laptop and iPhone. The other new background and mobile behavior still needs laptop and phone verification. **Simulated** means the new code was exercised with synthetic controls or host events. Every simulated surface is experimental, including the Store version of ChatGPT. A profile cannot guarantee that a given version of an app exposes those controls.
 
 | Agent or surface | Source and switch | Done | Approval or input | Evidence |
 |---|---|---|---|---|
@@ -189,7 +189,7 @@ For diagnostics open `~/.alektor/alektor.log`. Match the same bracketed ID acros
 
 macOS uses [terminal-notifier](https://github.com/julienXX/terminal-notifier#-execute-command) or a native notification. Linux uses `notify-send` with actions, `wmctrl` and `xprop` on X11. Clicking checks for the source window first. An already active match dismisses the notification. PID, window title, project and application help identify the window. Accessibility restrictions, Wayland, a missing handler or notification permissions can limit clicks or visibility.
 
-**Privacy** · The automatic sensor path in the Windows 2.6 test build uses the privacy limits above. With manual notifications, cloud hooks or installations without the sensor, the server sees the topic, alert text and task link, which can include a command or Codex's last message. Anyone who knows a public ntfy topic may read or send alerts. Use a private server for sensitive work. QR codes are generated locally.
+**Privacy** · The automatic sensor path in Windows 2.6 uses the privacy limits above. With manual notifications, cloud hooks or installations without the sensor, the server sees the topic, alert text and task link, which can include a command or Codex's last message. Anyone who knows a public ntfy topic may read or send alerts. Use a private server for sensitive work. QR codes are generated locally.
 
 ## Settings and removal
 
