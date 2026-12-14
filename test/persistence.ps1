@@ -1,4 +1,4 @@
-param([string]$Bin)
+﻿param([string]$Bin)
 $ErrorActionPreference = 'Stop'
 $Tokens = $null
 $Errors = $null
@@ -35,6 +35,13 @@ $Seconds = Get-AlektorTimeout $Target $Window
 if ($Seconds -ne 5) { throw 'Visible active app must get a short alert' }
 $Xml = [xml](New-AlektorToastXml $Data $Seconds)
 if ($Xml.toast.scenario -or $Xml.toast.duration -ne 'short') { throw 'Foreground should use a short toast' }
+function Get-AlektorSensorWindow($Target) { return $Target.hwnd }
+function Get-AlektorTab($Handle, $RuntimeId) { return @{ Current = @{ IsSelected = ($RuntimeId -eq '42.1') } } }
+if ((Get-AlektorSensorTimeout @{hwnd=42}) -ne 5) { throw 'Sensor foreground card must expire' }
+if ((Get-AlektorSensorTimeout @{hwnd=17}) -ne 0) { throw 'Background sensor card must stay' }
+if ((Get-AlektorSensorTimeout @{hwnd=42;tab='42.2'}) -ne 0) { throw 'Hidden tab card must stay' }
+if ((Get-AlektorSensorTimeout @{hwnd=42;tab='42.1'}) -ne 5) { throw 'Active tab card must expire' }
+if ((Get-AlektorSensorTimeout @{hwnd=42;background=$true}) -ne 0) { throw 'Extension card must stay' }
 $Form = [PSCustomObject]@{ Closed=$false }
 $Form | Add-Member ScriptMethod Close { $this.Closed = $true }
 $Fake = [PSCustomObject]@{ Interval=0; Started=$false; Handler=$null }

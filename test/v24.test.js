@@ -180,11 +180,14 @@ test('notify_user plays sound and starts a clickable Windows card even when the 
     const fs = require('node:fs');
     Object.defineProperty(process, 'platform', { value: 'win32' });
     require('node:child_process').spawn = (cmd, args, opts) => {
-      if (!cmd.endsWith('powershell.exe')) throw Error('Unexpected executable');
-      const action = args.includes('-Command') ? 'sound' : args.at(-1);
+      // The card worker starts through cmd.exe. See cardCommand in bin/desktop.js.
+      const card = /cmd\.exe$/i.test(cmd);
+      if (!card && !cmd.endsWith('powershell.exe')) throw Error('Unexpected executable');
+      const action = card ? 'Card' : args.includes('-Command') ? 'sound' : args.at(-1);
       const toast = opts.env && JSON.parse(opts.env.ALEKTOR_TOAST);
       const saved = opts.env && JSON.parse(fs.readFileSync(opts.env.ALEKTOR_TARGET_FILE));
-      fs.appendFileSync(process.env.TEST_CAPTURE, JSON.stringify({ action, toast, saved, detached: opts.detached }) + '\\n');
+      fs.appendFileSync(process.env.TEST_CAPTURE, JSON.stringify({ action, toast, saved, detached: opts.detached,
+        command: card ? args.at(-1) : undefined, worker: opts.env && opts.env.ALEKTOR_WORKER }) + '\\n');
       const child = new EventEmitter();
       child.stdout = new EventEmitter();
       child.unref = () => {};
@@ -205,7 +208,10 @@ test('notify_user plays sound and starts a clickable Windows card even when the 
   const calls = read(capture).trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(calls.map(c => c.action).sort(), ['Card', 'Show', 'sound']);
   const card = calls.find(c => c.action === 'Card');
-  assert.equal(card.detached, true);
+  // Windows PowerShell never runs a detached worker. Keep the paths out of the command.
+  assert.notEqual(card.detached, true);
+  assert.match(card.command, /^"start "" \/b "%ALEKTOR_SHELL%" [^"%]* -File "%ALEKTOR_WORKER%" Card"$/);
+  assert.match(card.worker, /toast\.ps1$/);
   assert.equal(card.toast.message, 'private-text');
   assert.match(card.toast.title, /Claude/);
   assert.equal(card.saved.desktopUrl, recent);

@@ -1,8 +1,8 @@
-param([string]$Root)
+﻿param([string]$Root)
 $ErrorActionPreference = 'Stop'
 # Compile the actual Win32 signatures without invoking native Windows APIs.
 foreach ($Name in 'claude.ps1','toast.ps1') {
-    $Source = Get-Content (Join-Path $Root $Name) -Raw
+    $Source = Get-Content -LiteralPath (Join-Path $Root $Name) -Raw
     $Native = [regex]::Match($Source, "(?s)Add-Type @'\r?\n(.*?)\r?\n'@").Groups[1].Value
     if (!$Native) { throw 'Native bindings missing' }
     Add-Type -TypeDefinition $Native

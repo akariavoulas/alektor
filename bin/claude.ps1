@@ -1,4 +1,4 @@
-param([ValidateSet('status','close','open','message')]$Action)
+﻿param([ValidateSet('status','close','open','message')]$Action)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 $Session = (Get-Process -Id $PID).SessionId

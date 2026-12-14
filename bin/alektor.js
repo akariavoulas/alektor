@@ -4,7 +4,7 @@
  *
  * Zero dependencies. Node 18+. Windows, macOS, Linux.
  *   - Sound: a short "tik-tik-tik" (N beeps) on the computer
- *   - Phone: push notification with vibration via ntfy (free, open source)
+ *   - Phone: push notification with vibration via Bark on iPhone and ntfy on Android (free, open source)
  *   - Hooks for Claude Code and OpenAI Codex (automatic, no prompt needed)
  *   - MCP server with a `notify_user` tool for any MCP-capable agent
  *
@@ -16,12 +16,15 @@ const fs = require('fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { home: HOME_DIR, logStep, TEXTS, t, disabled, target, alertBody, sendPush,
-  pushSeries, repeatCount, claudeEvent, reportFailure, cloudHook } = require('./alerts.cjs');
+  pushSeries, pushPhones, repeatCount, claudeEvent, reportFailure, cloudHook, bark, barkPairing } = require('./alerts.cjs');
 const { registeredName, observe, summary } = require('./connections');
 const { removeInstalledFiles, installSelf, setup, switchChannel, claudeDiagnostics, mcpEntry, detectAgents, projectHooks, uninstall } = require('./integrations');
 const { playSound, desktopPopup, desktopInstall, activate } = require('./desktop');
 const crypto = require('node:crypto');
-const VERSION = '2.5.1';
+const broker = require('./event-broker');
+const { Hooks } = require('./agent-profiles.json');
+const { apps, identity, conversation } = require('./task-state');
+const VERSION = '2.6.0';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 
 // ---------------------------------------------------------------- config
@@ -32,8 +35,12 @@ const DEFAULTS = {
   beepVolume: 1, // 0..1 of the system volume: 1 = loudness follows the computer's own volume control
   ntfyServer: 'https://ntfy.sh',
   topic: '', // secret ntfy topic (random by default)
+  barkKey: '', // iPhone: key of the free Bark app. With it alerts go straight to Apple and not through ntfy
+  barkServer: 'https://api.day.app',
   language: 'en',
   minSeconds: 0, // "done" alerts only for tasks that ran at least this long (0 = always alert)
+  phonePlatform: 'ios', // 'ios' | 'android' | 'both'. Android uses verified HTTPS App Links where available.
+  exactPhoneLinks: false, // opt into supported conversation links on sensor installs
   desktopPopup: true, // also show a desktop notification when possible
   approvalRepeat: 2, // phone alerts sent for each approval request (each one rings + vibrates)
   repeatGapSeconds: 1, // seconds between the repeated phone alerts
@@ -61,6 +68,7 @@ function loadConfig() {
   if (env.ALEKTOR_BEEPS) cfg.beeps = Number(env.ALEKTOR_BEEPS);
   if (env.ALEKTOR_TOPIC) cfg.topic = env.ALEKTOR_TOPIC;
   if (env.ALEKTOR_SERVER) cfg.ntfyServer = env.ALEKTOR_SERVER;
+  if (env.ALEKTOR_BARK_KEY) cfg.barkKey = env.ALEKTOR_BARK_KEY;
   if (env.ALEKTOR_LANG) cfg.language = env.ALEKTOR_LANG;
   if (env.ALEKTOR_MIN_SECONDS) cfg.minSeconds = Number(env.ALEKTOR_MIN_SECONDS);
   if (env.ALEKTOR_REPEAT) cfg.approvalRepeat = Number(env.ALEKTOR_REPEAT);
@@ -104,22 +112,49 @@ function background(command, payload) {
   child.unref();
 }
 
+// Sensor installs also redact the hook/MCP event when it wins correlation.
+// A URL for the local desktop must never become an implicit phone destination.
+function privateAlert(cfg, p) {
+  let app = p.app || (p.target.app === 'Code' || p.target.app === 'Code - Insiders' ? 'VS Code' : p.target.app);
+  if (p.source === 'hook' && Object.hasOwn(Hooks, p.kind) && !['VS Code', 'Windsurf', 'Cursor', 'Zed'].includes(app))
+    app = ['codex', 'codex-hook'].includes(p.kind) ? 'Codex' : Hooks[p.kind];
+  const event = p.event === 'approval' ? 'approval' : 'done';
+  const agent = p.kind === 'claude' ? 'Claude' : ['codex', 'codex-hook'].includes(p.kind) ? 'Codex' :
+    p.kind === 'gemini' ? 'Gemini' : p.kind === 'copilot' ? 'GitHub Copilot' : app;
+  const fallback = agent === 'Claude' && p.channel === 'code' ? 'claude://code' :
+    apps.get(agent)?.[2] || target({}, p.kind || app, {}).homeUrl;
+  const url = cfg.exactPhoneLinks === true ? conversation(agent, p.target.url) : undefined;
+  const title = app + ' · ' + (event === 'approval' ? t(cfg).approvalTitle : t(cfg).doneTitle);
+  return { event, channel: p.channel, app, title, message: app, target: p.target,
+    phoneTarget: { url, homeUrl: fallback, agent }, source: p.source, sensor: p.sensor };
+}
+
 async function notify(p = {}, worker = false) {
   const cfg = loadConfig();
   const mode = p.mode || cfg.mode;
   const result = { event: p.event || 'info', sound: null, push: null, popup: false };
   if (disabled(p.channel) || mode === 'off') return result;
-  p.deliveryId = crypto.randomBytes(5).toString('hex');
+  if (p.sensor || (p.source && broker.installed())) {
+    const { id, pid, subagent } = p;
+    p = privateAlert(cfg, p);
+    if (!p.sensor && apps.get(p.app)?.[0] === p.channel) {
+      const accepted = await broker.request({ app: p.app, event: p.event, source: p.source, id, pid, subagent });
+      if (accepted === false || disabled(p.channel)) return result;
+    }
+  }
+  p.deliveryId = p.sensor ? 'sensor' : crypto.randomBytes(5).toString('hex');
   const trace = step => logStep(step, p.deliveryId);
   p.target ||= target(p);
   const body = alertBody(cfg, p);
-  trace('alert ' + (p.channel || 'manual') + ' app=' + p.target.app + ' link=' + (p.target.url ? 'exact' : 'home'));
+  if (p.sensor) trace('event ' + (apps.has(p.app) ? p.app : 'Agent') + ' ' + p.event);
+  else trace('alert ' + (p.channel || 'manual') + ' app=' + p.target.app + ' link=' + (p.target.url ? 'exact' : 'home'));
   const local = mode === 'sound' || mode === 'both';
   const push = mode === 'push' || mode === 'both';
   // Start the request and all repeats before creating the WAV or popup.
-  const sent = !push ? null : worker ? pushSeries(cfg, p, body) : sendPush(cfg, body, p.channel, p.deliveryId);
+  const sent = !push ? null : pushPhones(cfg, p, (phone, alert) =>
+    worker ? pushSeries(phone, p, alert) : sendPush(phone, alert, p.channel, p.deliveryId));
   if (!push) trace('phone disabled');
-  if (!worker && push && cfg.topic && repeatCount(cfg, p) > 1) {
+  if (!worker && push && (cfg.topic || bark(cfg)) && repeatCount(cfg, p) > 1) {
     p.sentAt = Date.now();
     background('_repeat', p);
   }
@@ -133,7 +168,7 @@ async function notify(p = {}, worker = false) {
     result.popup = true;
   } else trace('desktop disabled');
   [result.push, result.sound] = await Promise.all([sent, sound]);
-  if (worker && result.push && !result.push.ok) reportFailure(result.push.error);
+  if (worker && !p.sensor && result.push && !result.push.ok) reportFailure(result.push.error);
   return result;
 }
 
@@ -152,8 +187,10 @@ async function readStdin() {
 async function hook(kind, raw) {
   if (disabled('code') || loadConfig().mode === 'off') return;
   let input;
-  try { input = JSON.parse((kind === 'codex' ? raw : await readStdin()) || '{}'); } catch { return; }
-  if (['claude', 'codex', 'codex-hook', 'gemini'].includes(kind)) observe(kind);
+  if (['opencode', 'amp', 'aider'].includes(kind)) input = {};
+  else try { input = JSON.parse((kind === 'codex' ? raw : await readStdin()) || '{}'); } catch { return; }
+  if (!input || typeof input !== 'object') return;
+  if (Object.hasOwn(Hooks, kind)) observe(kind);
   let p;
   if (kind === 'claude') {
     p = claudeEvent(input, loadConfig());
@@ -168,8 +205,12 @@ async function hook(kind, raw) {
       p = { event: 'approval', message: Array.isArray(what) ? what.join(' ') : what };
     } else if (input.hook_event_name === 'Stop') p = { event: 'done' };
   } else if (kind === 'gemini') {
-    if (input.hook_event_name === 'Notification') p = { event: 'approval', message: input.message };
+    if (input.hook_event_name === 'Notification' && (!input.notification_type || input.notification_type === 'ToolPermission'))
+      p = { event: 'approval', message: input.message };
     else if (['AfterAgent', 'Stop'].includes(input.hook_event_name)) p = { event: 'done' };
+  } else if (Object.hasOwn(Hooks, kind)) {
+    const event = require('./cli-adapters').classify(kind, input, raw);
+    if (event) p = { event };
   } else {
     const approval = /permission|approval|confirm|input/i.test(input.hook_event_name || input.notification_type)
       || /permission_prompt/i.test(JSON.stringify(input));
@@ -177,7 +218,11 @@ async function hook(kind, raw) {
   }
   if (p) {
     p.message = p.message ? String(p.message).slice(0, 301) : undefined;
-    background('_deliver', { ...p, channel: 'code', target: target(input, kind) });
+    // Additional adapters never forward host messages, commands or paths.
+    const extra = ['amp', 'opencode', 'copilot', 'aider', 'qwen'].includes(kind);
+    const dest = target(extra ? {} : input, kind === 'copilot' ? 'Copilot CLI' : kind);
+    background('_deliver', { ...p, channel: 'code', target: dest, source: 'hook', kind,
+      id: identity(input, dest), pid: input.window_pid || input.vscode_pid, subagent: !!input.agent_id });
   }
 }
 
@@ -291,7 +336,11 @@ function runMcp(agent) {
           return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } });
         }
         const a = (params && params.arguments) || {};
-        const r = await notify({ channel: 'chat', event: a.event, message: a.message, title: a.title, target: target(a, registered || client, process.env, true) });
+        const dest = target(a, registered || client, process.env, true);
+        const coding = ['Code', 'Code - Insiders', 'Cursor', 'Codex'].includes(dest.app);
+        const r = await notify({ channel: coding && broker.installed() ? 'code' : 'chat',
+          event: a.event, message: a.message, title: a.title, target: dest,
+          source: 'mcp', id: identity(a, dest) });
         const parts = [];
         if (r.sound !== null) parts.push(`sound: ${r.sound ? 'played' : 'fallback bell'}`);
         if (r.push) parts.push(`phone: ${r.push.ok ? 'sent' : 'failed (' + r.push.error + ')'}`);
@@ -328,7 +377,7 @@ function parseFlags(args) {
 const HELP = `alektor ${VERSION} — wake the human when the AI agent is done or needs approval
 
 Usage:
-  alektor setup [chat|claude|codex|gemini|mcp|all]  Install + hook into your agents (default: all)
+  alektor setup [chat|claude|codex|gemini|qwen|copilot|aider|opencode|amp|mcp|all]  Install + hook into your agents (default: all)
   alektor uninstall                  Remove Alektor hooks, MCP entries and shortcuts
   alektor project-hooks [--test]     Write cloud Claude hooks here or test HTTPS delivery
   alektor doctor [--no-test]         Inspect integrations, optionally skip delivery tests
@@ -350,23 +399,34 @@ Settings (alektor config <key> <value>):
   repeatGapSeconds  seconds between them (default: 1)
   ntfyServer   ntfy server URL              (default: https://ntfy.sh)
   topic        your secret ntfy topic       (auto-generated)
+  phonePlatform     ios | android | both    (default: ios; both = iPhone with Bark and Android with ntfy)
+  barkKey      iPhone: the address or key shown by the free Bark app
 `;
 
 function phoneInfo(cfg) {
   const url = `${cfg.ntfyServer.replace(/\/+$/, '')}/${cfg.topic}`;
   return [
     'Phone alerts (vibration) — one-time setup:',
-    '  1. Install the free "ntfy" app (App Store / Google Play).',
+    '  iPhone, with the free "Bark" app, which gets alerts from Apple directly:',
+    '  1. Install "Bark - Custom Notifications" from the App Store and open it.',
+    '  2. Copy the address it shows (https://api.day.app/your-key/...).',
+    '  3. On this computer run:  alektor config barkKey <that address>',
+    '  Android, with the free "ntfy" app:',
+    '  1. Install "ntfy" and run:  alektor config phonePlatform android',
+    '     (an iPhone with Bark and an Android together:  alektor config phonePlatform both)',
     '  2. In the app tap "+" (Subscribe to topic) and enter this topic:',
     `       ${cfg.topic}`,
     '     (or open this link on the phone: ' + url + ' )',
-    '  3. Run "alektor test" — your phone should ring and buzz.',
+    '  3. Open the topic, then menu > Subscription settings, and turn on "Instant delivery".',
+    '     Without it the public ntfy server sends through Firebase, which delays or loses alerts.',
+    '  Then run "alektor test" — your phone should ring and buzz.',
     '  Sound or vibration only? The phone decides that:',
     '   - iPhone: silent switch / Action button on silent = vibration only;',
-    '     Settings > Notifications > ntfy to change sound and banners.',
+    '     Settings > Notifications > Bark to change sound and banners.',
     '   - Android: in the ntfy app, open the topic > Notification settings,',
     '     choose sound and/or vibration for each priority.',
-    '  Keep the topic secret: anyone who knows it can send you alerts.',
+    '  Keep the Bark key and the topic secret: anyone who knows one can send you alerts.',
+    '  An iPhone without a Bark key uses ntfy, whose public server misses iPhone alerts at some minutes of every hour.',
   ].join('\n');
 }
 
@@ -398,6 +458,7 @@ async function main() {
       const cfg = ensureConfig();
       const script = installSelf();
       console.log(`✔ alektor installed at ${script}`);
+      if (flags.sensor && flags.installer) fs.writeFileSync(path.join(HOME_DIR, 'sensor-installed'), '');
       setup(target, process.platform, { automatic: !!flags.installer });
       if (target === 'chat' || flags.installer) return;
       console.log('Other agents with MCP can use this configuration:');
@@ -458,7 +519,15 @@ async function main() {
           process.exitCode = 1;
           return;
         }
-        cfg[k] = typeof DEFAULTS[k] === 'number' ? Number(v) : typeof DEFAULTS[k] === 'boolean' ? v === 'true' : v;
+        const pairing = k === 'barkKey' ? barkPairing(v) : null;
+        if (k === 'barkKey' && !pairing) {
+          console.error('That is not a Bark key. Copy the address the Bark app shows, or the key inside it. If it still says YOUR_KEY, open Bark on the iPhone, allow notifications and copy it again.');
+          process.exitCode = 1;
+          return;
+        }
+        cfg[k] = pairing ? pairing.key
+          : typeof DEFAULTS[k] === 'number' ? Number(v) : typeof DEFAULTS[k] === 'boolean' ? v === 'true' : v;
+        if (pairing?.server) cfg.barkServer = pairing.server;
         saveConfig(cfg);
       }
       console.log(JSON.stringify(loadConfig(), null, 2));
@@ -490,7 +559,7 @@ async function main() {
     case '_repeat': {
       const p = JSON.parse(await readStdin());
       const cfg = loadConfig();
-      const r = await pushSeries(cfg, p, alertBody(cfg, p), 1);
+      const r = await pushPhones(cfg, p, (phone, alert) => pushSeries(phone, p, alert, 1));
       if (r && !r.ok) reportFailure(r.error);
       return;
     }
@@ -524,4 +593,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { notify, buildBeepWav: require('./desktop').buildBeepWav, VERSION };
+module.exports = { loadConfig, privateAlert, notify, buildBeepWav: require('./desktop').buildBeepWav, VERSION };

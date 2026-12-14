@@ -7,10 +7,16 @@ const path = require('node:path');
 const cp = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 
+// Inside quotes NODE_OPTIONS treats backslashes as escape characters.
+// JSON quoting preserves Windows separators, spaces and Unicode in one argument.
+function preload(file) {
+  return '--require=' + JSON.stringify(file);
+}
+
 function workerEnv(home) {
   return {
     ALEKTOR_FIXTURE: home,
-    NODE_OPTIONS: '--require="' + __filename.replace(/\\/g, '/') + '"',
+    NODE_OPTIONS: preload(__filename),
   };
 }
 
@@ -69,4 +75,4 @@ function closeServer(server) {
   });
 }
 
-module.exports = { workerEnv, drainWorkers, removeHome, closeServer };
+module.exports = { preload, workerEnv, drainWorkers, removeHome, closeServer };
