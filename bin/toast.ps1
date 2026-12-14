@@ -43,7 +43,7 @@ function Find-AlektorWindow($Target) {
 }
 function Initialize-AlektorWindow {
     if ('AlektorWindow' -as [type]) { return }
-    Add-Type @'
+    Invoke-AlektorCompiler { Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class AlektorWindow {
@@ -61,7 +61,7 @@ public static class AlektorWindow {
   [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(uint processId);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
 }
-'@
+'@ }
 }
 
 function Test-AlektorForeground($Handle) {
@@ -84,12 +84,17 @@ function Get-AlektorTimeout($Target, $Window) {
 function Set-AlektorForeground($Handle, $ProcessId) {
     Initialize-AlektorWindow
     if (Test-AlektorForeground $Handle) { return 'active' }
+    # A clicked card stands in front itself for a moment. The window it found
+    # in front goes back there and still counts as the active one.
+    $Front = "$Handle" -eq $env:ALEKTOR_FRONT -and ![AlektorWindow]::IsIconic($Handle)
     if ($ProcessId) { [void][AlektorWindow]::AllowSetForegroundWindow([uint32]$ProcessId) }
     if ([AlektorWindow]::IsIconic($Handle)) {
         [void][AlektorWindow]::ShowWindowAsync($Handle, 9)
         for ($i = 0; $i -lt 10 -and [AlektorWindow]::IsIconic($Handle); $i++) { Start-Sleep -Milliseconds 25 }
     }
-    if ([AlektorWindow]::SetForegroundWindow($Handle)) { return 'raised' }
+    $Raised = [AlektorWindow]::SetForegroundWindow($Handle)
+    if ($Front) { return 'active' }
+    if ($Raised) { return 'raised' }
     return 'denied'
 }
 function Test-AlektorProtocol($Uri) {
@@ -291,10 +296,30 @@ function Start-AlektorCardTimer($Form, [int]$Seconds) {
     return $Timer
 }
 
+# Runs inside the click, while the card still stands in front.
+function Open-AlektorCardTarget($Data) {
+    $Exact = Get-AlektorSensorWindow $Data.target
+    # Run from the clicked card when it already holds a validated HWND.
+    if ($Exact -and !$Data.target.background) {
+        Remove-Item -LiteralPath $env:ALEKTOR_TARGET_FILE -ErrorAction SilentlyContinue
+        Open-AlektorTarget $Data.target
+        return
+    }
+    # Extension clicks must return through the broker to reach that tab. Its
+    # window is raised here, because a browser may not bring itself forward.
+    # Without a known window, pass the right on so that the browser may.
+    if ($Exact) { Write-AlektorLog "source window focus=$(Set-AlektorForeground $Exact $Data.target.pid)" }
+    elseif ($Data.target.background) { [void][AlektorWindow]::AllowSetForegroundWindow([uint32]::MaxValue) }
+    $Node = Start-Process -FilePath $env:ALEKTOR_NODE -WindowStyle Hidden -PassThru -ArgumentList ('"' + $env:ALEKTOR_CLI + '" _open ' + $Data.uri)
+    # A program started by the foreground process may raise a window. Stay in
+    # front, unseen, until it has done so.
+    [void]$Node.WaitForExit(5000)
+}
+
 function Show-AlektorCard($Data, [int]$Seconds) {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
-    Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+    Invoke-AlektorCompiler { Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public class AlektorCard : System.Windows.Forms.Form {
@@ -309,7 +334,7 @@ public class AlektorCard : System.Windows.Forms.Form {
         get { var p = base.CreateParams; p.ExStyle |= 0x08000080; return p; }
     }
 }
-'@
+'@ }
     $Form = New-Object AlektorCard
     $Form.ShowInTaskbar = $false
     $Form.FormBorderStyle = 'None'
@@ -322,8 +347,21 @@ public class AlektorCard : System.Windows.Forms.Form {
     $Form.Location = New-Object Drawing.Point(($Area.Right - $Form.Width - 16),($Area.Bottom - $Form.Height - 16))
     $Choice = @{ Open = $false }
     $Open = {
-        Write-AlektorLog 'card clicked'
+        if ($Choice.Open) { return }
         $Choice.Open = $true
+        Write-AlektorLog 'card clicked'
+        try {
+            # A click lets this process bring a window forward, but only until
+            # the pointer is over another window. Stand in front first: the
+            # foreground process keeps that right while the card is open, so
+            # the agent is opened here and not after the card has gone.
+            Initialize-AlektorWindow
+            $env:ALEKTOR_FRONT = "$([AlektorWindow]::GetForegroundWindow())"
+            $Form.Opacity = 0
+            [void][AlektorWindow]::SetForegroundWindow($Form.Handle)
+            if ($Lease) { $Lease.Dispose() }
+            Open-AlektorCardTarget $Data
+        } catch { Write-AlektorLog 'card activation failed' $_ }
         $Form.Close()
     }
     $Form.Add_Click($Open)
@@ -377,18 +415,7 @@ public class AlektorCard : System.Windows.Forms.Form {
         if ($Lease) { $Lease.Dispose() }
         $Form.Dispose()
     }
-    if ($Choice.Open) {
-        try {
-            # Run from the clicked card when it already holds a validated HWND.
-            # Extension clicks must return through the broker to reach that tab.
-            if ($Data.target.sensor -and !$Data.target.background -and (Get-AlektorSensorWindow $Data.target)) {
-                Remove-Item -LiteralPath $env:ALEKTOR_TARGET_FILE -ErrorAction SilentlyContinue
-                Open-AlektorTarget $Data.target
-                return
-            }
-            Start-Process -FilePath $env:ALEKTOR_NODE -WindowStyle Hidden -ArgumentList ('"' + $env:ALEKTOR_CLI + '" _open ' + $Data.uri)
-        } catch { Write-AlektorLog 'card activation failed' $_ }
-    } else {
+    if (!$Choice.Open) {
         Remove-Item -LiteralPath $env:ALEKTOR_TARGET_FILE -ErrorAction SilentlyContinue
     }
 }

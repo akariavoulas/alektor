@@ -12,7 +12,7 @@ Use Windows x64, Node.js 18 or newer, npm, .NET 10 SDK, NSIS 3 with makensis.exe
 npm.cmd ci --ignore-scripts
 npm.cmd test
 npm.cmd run test:sensor
-$env:ALEKTOR_REVISION = '5'
+$env:ALEKTOR_REVISION = '6'
 npm.cmd run build
 ```
 
@@ -24,7 +24,7 @@ On Linux, use the same commands with `npm`, the .NET 10 SDK, tar, zip, unzip and
 
 Perform these steps locally with the SSL.com YubiKey. Use the complete SHA-1 thumbprint of the signing certificate that starts with **E3A2BF3C**. No private key leaves the hardware. Run each step separately, check the result, and stop on any error. The commands below are instructions only.
 
-The helper now handles recent Windows notifications, background observations and the optional Chrome/Edge bridge. Rebuild all three files with revision `5` (2.6.0.5) after signed package `2.6.0.4`. Use a higher revision for any later package.
+The helper now handles recent Windows notifications, background observations and the optional Chrome/Edge bridge. Rebuild all three files with revision `6` (2.6.0.6) after signed package `2.6.0.5`. Revision 6 starts the Windows card through `cmd.exe`, retries a paused notification listener every ten minutes and sends the ChatGPT universal link to iPhones. Use a higher revision for any later package.
 
 1. Prepare both manifests using the exact Subject from the signing certificate. Use a higher revision (0–65535) for each updated signed identity package under the same release. Changing the publisher changes identity. Windows must already trust the public chain.
 
@@ -33,7 +33,7 @@ $thumb = (Read-Host 'Full signing certificate thumbprint').Replace(' ', '')
 if ($thumb -notmatch '^E3A2BF3C[0-9A-Fa-f]{32}$') { throw 'Check the full thumbprint' }
 $certificate = Get-Item "Cert:\CurrentUser\My\$thumb"
 $env:ALEKTOR_PUBLISHER = $certificate.Subject
-$env:ALEKTOR_REVISION = '5'
+$env:ALEKTOR_REVISION = '6'
 npm.cmd ci --ignore-scripts
 npm.cmd run sensor:prepare
 ```
@@ -73,7 +73,7 @@ Install the resulting file through the normal Windows UI. The per-user installat
 
 The label-only path applies exclusively to the original profiles.json. Any change to bin/agent-profiles.json needs a full helper and installer rebuild. Keep the previous staging directory, the original signed helper and the same publisher. Edit the existing labels in `native/windows/Alektor.Sensor/profiles.json`, increase `ALEKTOR_REVISION` and run `npm.cmd run test:sensor` followed by `npm.cmd run sensor:profiles`. This replaces the sparse package only. Sign the new MSIX, pack and sign the new installer as in steps 3–5. The helper loads labels only from a protected, signed installed identity package and falls back to embedded defaults if unavailable or invalid. Changes to executable names, app identities, channels or the schema require a new helper. This update path still needs verification on a signed installation.
 
-## Optional background tabs in revision 5
+## Optional background tabs since revision 5
 
 `sensor:pack` generates the unpacked Manifest V3 folder from `browser/`, the signed helper's built-in catalog and `installer/browser-build.js`. The installed copy is in `%LOCALAPPDATA%\Programs\Alektor\Browser`. The source template alone is incomplete. No separate extension signing or publishing is part of this test build. The public manifest key keeps the unpacked ID stable. The installed files are writable by the current user, so load only the copy from an installer you trust.
 

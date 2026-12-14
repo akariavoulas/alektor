@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Alektor – Background tabs",
   "description": "Alert Alektor when an agent finishes or needs input in a hidden tab.",
-  "version": "2.6.0.5",
+  "version": "2.6.0.6",
   "minimum_chrome_version": "106",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0ZiY4MzHpGmQQzqIa2Y6pdIhWLI9FzFBgc+akTh4a+gGA8O3w1VOvXnvKtFgIDAq/mqpHvXWmQVeqwIxHE6Zm8C5oV/7ARPmB86QT/HiyRXvoYEChkuxIcK5Bcl8BLFDWRdR1Z70Zb7fUqvGQwMsPIrlR4AgaEexY4+xJp8JbIwner0YqUud3bXW4nbfYdJ/KCVxRybUdag3ScMm5j11qq1OjIZnHv/9nvVGdvUjmY3w1uc2fKrGP6SQq0R7u/74ij2pOxWObHbS/1O39aUgU3ns+liSxp/s1DEO6/XeZfuuBaLk1aK1UAQoE2tT2oSWwkZCUrYTSF5X4yZgYr37qwIDAQAB",
   "permissions": ["nativeMessaging"],

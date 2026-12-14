@@ -4,7 +4,7 @@
  *
  * Zero dependencies. Node 18+. Windows, macOS, Linux.
  *   - Sound: a short "tik-tik-tik" (N beeps) on the computer
- *   - Phone: push notification with vibration via ntfy (free, open source)
+ *   - Phone: push notification with vibration via Bark on iPhone and ntfy on Android (free, open source)
  *   - Hooks for Claude Code and OpenAI Codex (automatic, no prompt needed)
  *   - MCP server with a `notify_user` tool for any MCP-capable agent
  *
@@ -16,7 +16,7 @@ const fs = require('fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { home: HOME_DIR, logStep, TEXTS, t, disabled, target, alertBody, sendPush,
-  pushSeries, repeatCount, claudeEvent, reportFailure, cloudHook } = require('./alerts.cjs');
+  pushSeries, pushPhones, repeatCount, claudeEvent, reportFailure, cloudHook, bark, barkPairing } = require('./alerts.cjs');
 const { registeredName, observe, summary } = require('./connections');
 const { removeInstalledFiles, installSelf, setup, switchChannel, claudeDiagnostics, mcpEntry, detectAgents, projectHooks, uninstall } = require('./integrations');
 const { playSound, desktopPopup, desktopInstall, activate } = require('./desktop');
@@ -35,9 +35,11 @@ const DEFAULTS = {
   beepVolume: 1, // 0..1 of the system volume: 1 = loudness follows the computer's own volume control
   ntfyServer: 'https://ntfy.sh',
   topic: '', // secret ntfy topic (random by default)
+  barkKey: '', // iPhone: key of the free Bark app. With it alerts go straight to Apple and not through ntfy
+  barkServer: 'https://api.day.app',
   language: 'en',
   minSeconds: 0, // "done" alerts only for tasks that ran at least this long (0 = always alert)
-  phonePlatform: 'ios', // Android uses verified HTTPS App Links where available.
+  phonePlatform: 'ios', // 'ios' | 'android' | 'both'. Android uses verified HTTPS App Links where available.
   exactPhoneLinks: false, // opt into supported conversation links on sensor installs
   desktopPopup: true, // also show a desktop notification when possible
   approvalRepeat: 2, // phone alerts sent for each approval request (each one rings + vibrates)
@@ -66,6 +68,7 @@ function loadConfig() {
   if (env.ALEKTOR_BEEPS) cfg.beeps = Number(env.ALEKTOR_BEEPS);
   if (env.ALEKTOR_TOPIC) cfg.topic = env.ALEKTOR_TOPIC;
   if (env.ALEKTOR_SERVER) cfg.ntfyServer = env.ALEKTOR_SERVER;
+  if (env.ALEKTOR_BARK_KEY) cfg.barkKey = env.ALEKTOR_BARK_KEY;
   if (env.ALEKTOR_LANG) cfg.language = env.ALEKTOR_LANG;
   if (env.ALEKTOR_MIN_SECONDS) cfg.minSeconds = Number(env.ALEKTOR_MIN_SECONDS);
   if (env.ALEKTOR_REPEAT) cfg.approvalRepeat = Number(env.ALEKTOR_REPEAT);
@@ -148,9 +151,10 @@ async function notify(p = {}, worker = false) {
   const local = mode === 'sound' || mode === 'both';
   const push = mode === 'push' || mode === 'both';
   // Start the request and all repeats before creating the WAV or popup.
-  const sent = !push ? null : worker ? pushSeries(cfg, p, body) : sendPush(cfg, body, p.channel, p.deliveryId);
+  const sent = !push ? null : pushPhones(cfg, p, (phone, alert) =>
+    worker ? pushSeries(phone, p, alert) : sendPush(phone, alert, p.channel, p.deliveryId));
   if (!push) trace('phone disabled');
-  if (!worker && push && cfg.topic && repeatCount(cfg, p) > 1) {
+  if (!worker && push && (cfg.topic || bark(cfg)) && repeatCount(cfg, p) > 1) {
     p.sentAt = Date.now();
     background('_repeat', p);
   }
@@ -395,23 +399,34 @@ Settings (alektor config <key> <value>):
   repeatGapSeconds  seconds between them (default: 1)
   ntfyServer   ntfy server URL              (default: https://ntfy.sh)
   topic        your secret ntfy topic       (auto-generated)
+  phonePlatform     ios | android | both    (default: ios; both = iPhone with Bark and Android with ntfy)
+  barkKey      iPhone: the address or key shown by the free Bark app
 `;
 
 function phoneInfo(cfg) {
   const url = `${cfg.ntfyServer.replace(/\/+$/, '')}/${cfg.topic}`;
   return [
     'Phone alerts (vibration) — one-time setup:',
-    '  1. Install the free "ntfy" app (App Store / Google Play).',
+    '  iPhone, with the free "Bark" app, which gets alerts from Apple directly:',
+    '  1. Install "Bark - Custom Notifications" from the App Store and open it.',
+    '  2. Copy the address it shows (https://api.day.app/your-key/...).',
+    '  3. On this computer run:  alektor config barkKey <that address>',
+    '  Android, with the free "ntfy" app:',
+    '  1. Install "ntfy" and run:  alektor config phonePlatform android',
+    '     (an iPhone with Bark and an Android together:  alektor config phonePlatform both)',
     '  2. In the app tap "+" (Subscribe to topic) and enter this topic:',
     `       ${cfg.topic}`,
     '     (or open this link on the phone: ' + url + ' )',
-    '  3. Run "alektor test" — your phone should ring and buzz.',
+    '  3. Open the topic, then menu > Subscription settings, and turn on "Instant delivery".',
+    '     Without it the public ntfy server sends through Firebase, which delays or loses alerts.',
+    '  Then run "alektor test" — your phone should ring and buzz.',
     '  Sound or vibration only? The phone decides that:',
     '   - iPhone: silent switch / Action button on silent = vibration only;',
-    '     Settings > Notifications > ntfy to change sound and banners.',
+    '     Settings > Notifications > Bark to change sound and banners.',
     '   - Android: in the ntfy app, open the topic > Notification settings,',
     '     choose sound and/or vibration for each priority.',
-    '  Keep the topic secret: anyone who knows it can send you alerts.',
+    '  Keep the Bark key and the topic secret: anyone who knows one can send you alerts.',
+    '  An iPhone without a Bark key uses ntfy, whose public server misses iPhone alerts at some minutes of every hour.',
   ].join('\n');
 }
 
@@ -504,7 +519,15 @@ async function main() {
           process.exitCode = 1;
           return;
         }
-        cfg[k] = typeof DEFAULTS[k] === 'number' ? Number(v) : typeof DEFAULTS[k] === 'boolean' ? v === 'true' : v;
+        const pairing = k === 'barkKey' ? barkPairing(v) : null;
+        if (k === 'barkKey' && !pairing) {
+          console.error('That is not a Bark key. Copy the address the Bark app shows, or the key inside it. If it still says YOUR_KEY, open Bark on the iPhone, allow notifications and copy it again.');
+          process.exitCode = 1;
+          return;
+        }
+        cfg[k] = pairing ? pairing.key
+          : typeof DEFAULTS[k] === 'number' ? Number(v) : typeof DEFAULTS[k] === 'boolean' ? v === 'true' : v;
+        if (pairing?.server) cfg.barkServer = pairing.server;
         saveConfig(cfg);
       }
       console.log(JSON.stringify(loadConfig(), null, 2));
@@ -536,7 +559,7 @@ async function main() {
     case '_repeat': {
       const p = JSON.parse(await readStdin());
       const cfg = loadConfig();
-      const r = await pushSeries(cfg, p, alertBody(cfg, p), 1);
+      const r = await pushPhones(cfg, p, (phone, alert) => pushSeries(phone, p, alert, 1));
       if (r && !r.ok) reportFailure(r.error);
       return;
     }

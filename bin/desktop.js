@@ -79,7 +79,8 @@ async function playSound(cfg, trace) {
     for (const [command, ...args] of players) if (await run(command, args, { trace }) !== null) return true;
     try {
       // Detached hooks have no stderr. Use the controlling terminal if available.
-      const fd = process.stderr.isTTY ? process.stderr.fd : fs.openSync(process.platform === 'win32' ? 'CONOUT$' : '/dev/tty', 'w');
+      // The bare name CONOUT$ would create a file with that name in the current folder.
+      const fd = process.stderr.isTTY ? process.stderr.fd : fs.openSync(process.platform === 'win32' ? '\\\\.\\CONOUT$' : '/dev/tty', 'w');
       fs.writeSync(fd, '\x07'.repeat(Math.max(1, cfg.beeps)));
       if (fd !== process.stderr.fd) fs.closeSync(fd);
     } catch {}
@@ -278,14 +279,49 @@ function windowsShell() {
     : 'powershell.exe';
 }
 
-function launchCard(env, trace) {
-  const child = spawn(windowsShell(), powershell('toast', 'Card'), {
-    env, stdio: 'ignore', windowsHide: true, detached: true,
+// Windows PowerShell exits at once, without running its script, when it is
+// created detached (no console). A direct child belongs to Node's
+// kill-on-close job and dies with a short-lived hook. cmd.exe owns the hidden
+// console and "start /b" creates the worker outside that job. Both paths
+// travel in the environment, so cmd never parses a profile directory.
+function cardCommand(env) {
+  const system = process.env.SystemRoot || process.env.windir;
+  return {
+    file: system ? path.join(system, 'System32', 'cmd.exe') : 'cmd.exe',
+    args: ['/d', '/v:off', '/s', '/c', '"start "" /b "%ALEKTOR_SHELL%" ' + powershell('toast', 'Card')
+      .map(arg => arg.endsWith('.ps1') ? '"%ALEKTOR_WORKER%"' : arg).join(' ') + '"'],
+    options: {
+      env: { ...env, ALEKTOR_SHELL: windowsShell(), ALEKTOR_WORKER: path.join(__dirname, 'toast.ps1') },
+      stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true,
+    },
+  };
+}
+
+// cmd.exe is a direct child and ends with this process. A hook, the MCP
+// worker or the Test command has nothing left to do after the launch, so the
+// child stays referenced for the few milliseconds cmd needs to create the
+// worker. Unreferenced, Node ended first and no card ever appeared.
+function launchCard(env, trace, build = cardCommand) {
+  const { file, args, options } = build(env);
+  return new Promise(resolve => {
+    const child = spawn(file, args, options);
+    const timer = setTimeout(() => {
+      trace('card process slow');
+      child.unref();
+      resolve(false);
+    }, 5000);
+    child.once('spawn', () => trace('card process launched'));
+    child.once('error', e => {
+      clearTimeout(timer);
+      trace('card process error ' + e.code);
+      resolve(false);
+    });
+    child.once('exit', code => {
+      clearTimeout(timer);
+      if (code) trace('card process exit ' + code);
+      resolve(code === 0);
+    });
   });
-  child.once('spawn', () => trace('card process launched'));
-  child.once('error', e => trace('card process error ' + e.code));
-  child.once('exit', code => { if (code) trace('card process exit ' + code); });
-  child.unref();
 }
 
 async function windowsPopup({ title, message, target, channel, deliveryId }, invoke = run, fallback = launchCard) {
@@ -311,7 +347,7 @@ async function windowsPopup({ title, message, target, channel, deliveryId }, inv
   if (!fs.existsSync(env.ALEKTOR_TARGET_FILE)) return trace('already activated');
   if (disabled(channel)) return trace('muted before card');
   trace('banner unconfirmed, starting independent card');
-  fallback(env, trace);
+  return fallback(env, trace);
 }
 
 async function showPopup({ title, message, target, channel, deliveryId }) {
@@ -377,4 +413,4 @@ if (require.main === module) {
   process.stdin.on('end', () => showPopup(JSON.parse(data)).catch(() => reportFailure('Desktop notification failed.')));
 }
 
-module.exports = { desktopRoute, windowsPopup, playSound, buildBeepWav, desktopPopup, desktopInstall, activate, focus, saveActivation, showPopup, shortcut };
+module.exports = { desktopRoute, windowsPopup, cardCommand, launchCard, playSound, buildBeepWav, desktopPopup, desktopInstall, activate, focus, saveActivation, showPopup, shortcut };

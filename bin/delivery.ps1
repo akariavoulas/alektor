@@ -16,3 +16,12 @@ function Write-AlektorLog([string]$Step, $Failure) {
         } catch { Start-Sleep -Milliseconds 10 }
     }
 }
+# csc.exe looks for System.dll and the other references in the current
+# directory first. An installer or project folder can hold a foreign file of
+# that name (NSIS unpacks its own System.dll there), so compile from the
+# framework folder and go back.
+function Invoke-AlektorCompiler([scriptblock]$Compile) {
+    $Folder = [Environment]::CurrentDirectory
+    [Environment]::CurrentDirectory = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+    try { & $Compile } finally { try { [Environment]::CurrentDirectory = $Folder } catch { } }
+}

@@ -24,7 +24,16 @@ $script:Steps = @()
 function Write-AlektorLog($Step) { $script:Steps += $Step }
 function Test-AlektorExternalLocation { return $true }
 function Test-Path { return $true }
-function Copy-Item($Source, $Destination, [switch]$Force) {}
+$script:Busy = 0
+$script:InUse = 0
+$script:Waits = 0
+function Start-Sleep { $script:Waits++ }
+function Copy-Item($Source, $Destination, [switch]$Force) {
+    if ($script:Busy -gt 0 -and $Destination.EndsWith('Alektor.Sensor.exe')) {
+        $script:Busy--
+        throw (New-Object IO.IOException 'The process cannot access the file because it is being used by another process.')
+    }
+}
 function Get-Content($LiteralPath,[switch]$Raw) { return $script:Version }
 function Get-ItemProperty { return @{ SensorPackage = $script:Saved } }
 function New-ItemProperty($Path,$Name,$Value,[switch]$Force) { $script:Saved = $Value }
@@ -33,6 +42,7 @@ function Get-AuthenticodeSignature { @{ Status=$script:Signature; SignerCertific
 function Get-AppxPackage { return $script:Registered }
 function Add-AppxPackage($Path,$ExternalLocation) {
     if ($ExternalLocation -ne $InstallDir -or !$Path.EndsWith('.msix')) { throw 'Wrong external package' }
+    if ($script:InUse -gt 0) { $script:InUse--; throw 'Deployment failed with HRESULT: 0x80073D02, the package is in use.' }
     $script:Deployments++
     $script:Registered = @{ Publisher='CN=Test'; Version=$script:Version; PackageFullName="Alektor.Sensor_$($script:Version)_neutral__test" }
 }
@@ -56,6 +66,18 @@ if ($script:Deployments -ne 1) { throw 'Duplicate package registration' }
 $script:Version = '2.6.0.1'
 Install-AlektorSensor
 if ($script:Deployments -ne 2 -or $script:Saved -notlike '*2.6.0.1*') { throw 'Failed upgrade' }
+# A browser's short-lived native host may hold the old helper or its package.
+$script:Version = '2.6.0.2'
+$script:Busy = 3
+$script:InUse = 2
+Install-AlektorSensor
+if ($script:Busy -or $script:InUse -or $script:Waits -ne 5 -or $script:Deployments -ne 3 -or
+    $script:Saved -notlike '*2.6.0.2*') { throw 'A briefly locked helper stopped the upgrade' }
+$script:Busy = 1000
+$Stopped = $false
+try { Install-AlektorSensor } catch { $Stopped = $true }
+if (!$Stopped -or $script:Deployments -ne 3) { throw 'A permanently locked helper did not stop setup' }
+$script:Busy = 0
 Remove-AlektorIdentity
 Remove-AlektorIdentity
 if ($script:Registered -or $script:Saved -or $script:Removed -ne 1) { throw 'Removal failed' }

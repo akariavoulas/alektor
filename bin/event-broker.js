@@ -126,10 +126,15 @@ function createBroker({ switches, config, deliver, diagnostic, now = Date.now })
       if (o.state === 'lost') windows.delete(o.surface);
       else {
         const { pid, hwnd, process, tab } = o.target;
-        const background = o.state === 'background' || (!!windows.get(o.surface)?.background &&
+        const old = windows.get(o.surface);
+        const background = o.state === 'background' || (!!old?.background &&
           !['running', 'cancelled', 'failed'].includes(o.state));
+        // The extension has reported the end of this turn from a covered window.
+        // "Running" is the old picture there until the helper sees the page change.
+        const stale = !!old?.stale && ['running', 'unknown'].includes(o.state);
         o.background = background;
-        windows.set(o.surface, { app: o.app, pid, hwnd, process, tab, background, seen: now() });
+        windows.set(o.surface, { app: o.app, pid, hwnd, process, tab, background, stale, seen: now() });
+        if (stale && o.state === 'running') return;
       }
     } else {
       const matches = [...windows.entries()].filter(([, w]) => w.app === o.app &&
@@ -167,13 +172,24 @@ function createBroker({ switches, config, deliver, diagnostic, now = Date.now })
     if (!(switches() & channelBit(app)) || !profile || !['chrome', 'msedge'].includes(browser) || !['done', 'approval'].includes(event) ||
         !Number.isSafeInteger(duration) || duration < 0 ||
         (event === 'done' && duration < (Number(config().minSeconds) || 0) * 1000)) return;
-    const matches = [...windows.entries()].filter(([surface, w]) => w.app === app &&
-      w.process === browser && w.background && tasks.active.has(app + ':' + surface));
+    const live = [...windows.entries()].filter(([surface, w]) => w.app === app &&
+      w.process === browser && tasks.active.has(app + ':' + surface));
+    // Chrome and Edge stop updating a window that another window covers, so the
+    // helper keeps reading "running" there. The turn that began when this page's
+    // turn began is the one that ended. An approval restarts the page's clock.
+    const timed = live.filter(([surface]) => {
+      const t = tasks.active.get(app + ':' + surface);
+      return t.waiting || Math.abs(now() - t.start - duration) <= 10000;
+    });
+    const parked = live.filter(([, w]) => w.background);
+    const match = timed.length === 1 ? timed[0] : parked.length === 1 ? parked[0] : null;
     const target = { app: browser, sensor: true, background: true, openTab };
-    if (matches.length === 1) {
-      const [surface, { pid, hwnd, process, tab }] = matches[0];
+    if (match) {
+      const [surface, w] = match;
+      const { pid, hwnd, process, tab } = w;
       Object.assign(target, { pid, hwnd, process, tab });
       finishBackground(app, surface, event);
+      w.stale = !w.background;
     }
     if (decide({ app, event, source: 'extension', pid: target.pid, token: 'extension' })) {
       await deliver({ app, channel: profile.Channel, event, source: 'extension', target, sensor: true });

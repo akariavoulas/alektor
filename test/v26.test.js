@@ -211,7 +211,7 @@ test('live broker exchange claims one private activation and deduplicates hook a
 
 test('exact links require explicit opt-in and official routes, even if a hook or MCP wins', () => {
   for (const [app, base, url] of [['Claude', 'claude://', 'https://claude.ai/chat/private'],
-    ['ChatGPT', 'com.openai.chat://', 'https://chatgpt.com/c/private']]) {
+    ['ChatGPT', 'https://chatgpt.com/#native', 'https://chatgpt.com/c/private']]) {
     const p = { app, channel: 'chat', target: { app, url }, message: 'secret', title: 'secret', event: 'done' };
     const body = alertBody({}, privateAlert({}, p));
     assert.equal(body.click, base);
@@ -219,7 +219,8 @@ test('exact links require explicit opt-in and official routes, even if a hook or
     const cfg = { exactPhoneLinks: true };
     const exact = alertBody(cfg, privateAlert(cfg, p));
     assert.equal(exact.actions.at(-1).url, url);
-    if (app === 'ChatGPT') assert.equal(exact.click, base);
+    // An opted-in conversation is a universal link. The tap itself opens it in the app.
+    assert.equal(exact.click, url);
     p.target.url += '?token=secret';
     assert.equal(alertBody(cfg, privateAlert(cfg, p)).click, base);
   }

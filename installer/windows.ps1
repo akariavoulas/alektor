@@ -43,7 +43,18 @@ function Test-AlektorExternalLocation {
 function Install-AlektorSensor {
     $Exe = Join-Path $InstallDir 'Alektor.Sensor.exe'
     $Package = Join-Path $InstallDir 'Alektor.Sensor.msix'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Alektor.Sensor.exe') -Destination $Exe -Force
+    # A browser with the optional extension restarts the previous helper as its
+    # native messaging host every few seconds while the broker is down. That
+    # short-lived process locks the file. Wait for it instead of failing setup.
+    for ($Attempt = 0; ; $Attempt++) {
+        try {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Alektor.Sensor.exe') -Destination $Exe -Force
+            break
+        } catch {
+            if ($Attempt -ge 20) { throw }
+            Start-Sleep -Milliseconds 500
+        }
+    }
     $Incoming = Join-Path $PSScriptRoot 'Alektor.Sensor.msix'
     if (!(Test-Path -LiteralPath $Incoming) -or !(Test-AlektorExternalLocation)) {
         Write-AlektorLog 'sensor identity package or external location unavailable'
@@ -67,7 +78,16 @@ function Install-AlektorSensor {
         }
         $Revision = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'sensor-version.txt') -Raw
         if (!$Prior -or [version]$Prior.Version -ne [version]$Revision.Trim()) {
-            Add-AppxPackage -Path $Package -ExternalLocation $InstallDir -ErrorAction Stop
+            # 0x80073D02: the same short-lived host still runs under the old package.
+            for ($Attempt = 0; ; $Attempt++) {
+                try {
+                    Add-AppxPackage -Path $Package -ExternalLocation $InstallDir -ErrorAction Stop
+                    break
+                } catch {
+                    if ($Attempt -ge 5 -or "$_" -notmatch '0x80073D02') { throw }
+                    Start-Sleep -Seconds 2
+                }
+            }
         }
         $Active = Get-AppxPackage -Name Alektor.Sensor | Where-Object { $_.Publisher -eq $Subject }
         if (!$Active) { throw 'Identity missing' }

@@ -1,18 +1,21 @@
 namespace Alektor.Sensor;
 
-// Back off on snapshot errors and pause until a user retry or a switch change.
+// Back off on snapshot errors. A paused listener still takes one snapshot
+// every ten minutes, so it recovers alone once the Windows notification
+// service is back. A user retry or a switch change starts over at once.
 internal sealed class ListenerPolicy
 {
     private static readonly long[] Delays = [6000, 15000, 60000];
+    internal const long Slow = 600000;
     private int failures;
     private long next;
     public bool Paused => failures > Delays.Length;
-    public bool Due(long now) => !Paused && now >= next;
+    public bool Due(long now) => now >= next;
 
     public void Failed(long now)
     {
-        failures++;
-        if (!Paused) next = now + Delays[failures - 1];
+        if (!Paused) failures++;
+        next = now + (Paused ? Slow : Delays[failures - 1]);
     }
 
     public void SnapshotSucceeded()

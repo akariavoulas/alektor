@@ -109,7 +109,7 @@ test('ntfy Click, X-Click and Open use fixed app roots and a separate safe Web a
   await once(server, 'listening');
   t.after(() => { server.close(); server.closeAllConnections(); });
   const cfg = { ntfyServer: 'http://127.0.0.1:' + server.address().port, topic: 'private-topic' };
-  for (const [app, url] of [['ChatGPT', 'com.openai.chat://'], ['Codex', 'com.openai.chat://'],
+  for (const [app, url] of [['ChatGPT', 'https://chatgpt.com/#native'], ['Codex', 'https://chatgpt.com/#native'],
     ['Gemini', 'gemini-app://'], ['Perplexity', 'perplexity-app://'], ['Grok', 'grok://'],
     ['GitHub Copilot', 'github://'], ['Claude web', 'claude://'], ['Copilot', 'https://copilot.microsoft.com/']]) {
     const p = privateAlert(cfg, { app, target: { app: 'chrome', url: 'https://chatgpt.com/c/private-chat' }, event: 'done' });
@@ -125,7 +125,9 @@ test('ntfy Click, X-Click and Open use fixed app roots and a separate safe Web a
     }
   }
   assert.match(readLog(), /\[sensor\] phone HTTP 200/);
-  assert.doesNotMatch(readLog(), /private|chatgpt.com|com.openai.chat|alektor-open/);
+  assert.match(readLog(), /\[sensor\] phone attempt 1 Click=https app/);
+  assert.match(readLog(), /\[sensor\] phone attempt 1 Click=gemini-app app/);
+  assert.doesNotMatch(readLog(), /private|chatgpt.com|com.openai.chat|alektor-open|native/);
 });
 
 test('generated MV3 extension and the installed host allow exactly the same ID', () => {

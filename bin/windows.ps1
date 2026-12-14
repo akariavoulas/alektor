@@ -56,7 +56,7 @@ function Repair-AlektorShortcut {
     # npm-only installs have no helper.
     if (!('AlektorShortcut' -as [type])) {
         $Source = [IO.File]::ReadAllText((Join-Path $Root 'AlektorShortcut.cs'))
-        Add-Type -TypeDefinition $Source
+        Invoke-AlektorCompiler { Add-Type -TypeDefinition $Source }
     }
     if (![AlektorShortcut]::Check($AppShortcut, $true)) { throw 'AppUserModelID verification failed' }
     Write-AlektorLog 'System.AppUserModel.ID Alektor.Notify verified'
@@ -134,7 +134,7 @@ if (-not $NewInstance) { exit 0 }
 Repair-AlektorNotifications
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-try { Add-Type 'using System; using System.Runtime.InteropServices; public class AlektorIcon { [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h); }' }
+try { Invoke-AlektorCompiler { Add-Type 'using System; using System.Runtime.InteropServices; public class AlektorIcon { [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h); }' } }
 catch { Write-AlektorLog 'tray icon cleanup unavailable' $_ }
 function New-AlektorIcon($Color) {
     $Bitmap = New-Object Drawing.Bitmap(32,32)
