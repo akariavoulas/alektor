@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.6.1 — Unreleased
+## 2.6.1 — 2026-12-19
 
 - Keep a Claude Desktop turn when UI Automation briefly loses an element at the end of a reply (0x80040201). The helper retries for up to eight seconds and reports why a turn was dropped. Before, that moment discarded the turn and no alert came.
 - Recognise running, finished and waiting for approval from behaviour as well as from exact control names: a stop-type button beside the message box, another button in the place of Send, Send coming back, pairs of allow and deny buttons, and one allow-type button that comes up above the message box during a reply (the Claude app showed only "Allow for this session" for ten minutes without an alert). Read Chat, Code and Cowork from the Claude app's mode switch. A window that stays unreadable is reported as such.
@@ -11,13 +11,13 @@
 - Say when Alektor cannot see an app: one alert per problem per 20 hours for silent hooks, an unreadable app or a helper that stays down. The Windows tray shows an orange icon, the app names in the tooltip and a Health line in the menu.
 - Fetch the control names as data from `labels/v1.json` in this repository, at most once a day. Names only, with a schema and size check. The helper checks them again, the broker returns to the previous names when the helper refuses or cannot run with them. `alektor config labelUpdates false` turns the request off.
 
-## 2.6.0 — Unreleased
+## 2.6.0 — 2026-12-14
 
 - Add a Windows sensor with UI Automation, optional signed notification identity, local task tracking, and English/Greek diagnostics. Chat and Code also control monitoring without restarting Claude.
 - Keep sensor event text local and discard it after classification. Windows sensor installations redact automatic hook and MCP phone alerts too. Exact phone conversation links are opt-in.
 - See the [Greek laptop test](docs/TEST-v2.6-el.md) and [Windows build and signing steps](docs/BUILD-v2.6.md). Live coverage depends on the application exposing suitable signals.
 
-## 2.5.1 — Unreleased
+## 2.5.1 — 2026-12-13
 
 - Restore the existing VS Code, Insiders, Cursor or Windsurf window on a click, even when its title differs from the hook folder. Avoid external file requests. Only a closed editor can receive a local project directory, excluding home and drive roots.
 - Prefer a valid Claude Code Remote Control or cloud session over a generic Code link. Skip invalid IDs and log whether the phone received a session link or the Code list without recording the ID.
