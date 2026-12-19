@@ -14,7 +14,7 @@ trap {
     Write-AlektorLog "Windows $Action failed" $_
     exit 1
 }
-if ($Action -eq 'Tray') { Write-AlektorLog 'tray start 2.6.0' }
+if ($Action -eq 'Tray') { Write-AlektorLog 'tray start 2.6.1' }
 $Off = Join-Path $Root 'off'
 $Protocol = 'HKCU:\Software\Classes\alektor-open'
 $App = 'HKCU:\Software\Classes\AppUserModelId\Alektor.Notify'
@@ -151,6 +151,7 @@ function New-AlektorIcon($Color) {
 }
 $Green = New-AlektorIcon ([Drawing.Brushes]::LimeGreen)
 $Grey = New-AlektorIcon ([Drawing.Brushes]::Gray)
+$Amber = New-AlektorIcon ([Drawing.Brushes]::Orange)
 $Tray = New-Object Windows.Forms.NotifyIcon
 $Tray.ContextMenuStrip = New-Object Windows.Forms.ContextMenuStrip
 $ChatItem = $Tray.ContextMenuStrip.Items.Add('Claude Chat')
@@ -158,6 +159,27 @@ $CodeItem = $Tray.ContextMenuStrip.Items.Add('Code')
 function Get-AlektorState($Scope) {
     if ((Test-Path -LiteralPath $Off) -or (Test-Path -LiteralPath (Join-Path $Root "off-$Scope"))) { return 'OFF' }
     return 'ON'
+}
+# The broker lists in health.json what it should see and does not. Show only
+# catalogued names: letters, digits and spaces, at most four of them.
+function Read-AlektorHealth {
+    if ($script:HealthAt -and [DateTime]::UtcNow -lt $script:HealthAt) { return $script:Health }
+    $script:HealthAt = [DateTime]::UtcNow.AddSeconds(5)
+    $script:Health = ''
+    if (!$script:Broker) { return '' }
+    try {
+        $File = Join-Path $Root 'health.json'
+        if (![IO.File]::Exists($File) -or (New-Object IO.FileInfo $File).Length -gt 16384) { return '' }
+        $Data = [IO.File]::ReadAllText($File) | ConvertFrom-Json
+        $Names = New-Object Collections.Generic.List[string]
+        foreach ($Problem in @($Data.problems)) {
+            $Name = [string]$Problem.app
+            if ($Problem.kind -cnotmatch '^(hooks|blind|helper)$' -or $Name -cnotmatch '^[A-Za-z0-9 ]{1,40}$') { continue }
+            if (!$Names.Contains($Name) -and $Names.Count -lt 4) { $Names.Add($Name) }
+        }
+        $script:Health = $Names -join ', '
+    } catch { $script:Health = '' }
+    return $script:Health
 }
 function Update-AlektorTray {
     $Chat = Get-AlektorState 'chat'
@@ -169,6 +191,17 @@ function Update-AlektorTray {
     $Tray.Text = "Alektor | Chat $Chat | Code $Code"
     if ($ChatItem.Checked -or $CodeItem.Checked) { $Tray.Icon = $Green }
     else { $Tray.Icon = $Grey }
+    # An app that Alektor should see and does not: orange icon and its name.
+    $Unseen = Read-AlektorHealth
+    if ($Unseen) {
+        $HealthState.Text = 'Cannot see / Δεν βλέπει — ' + $Unseen
+        if ($ChatItem.Checked -or $CodeItem.Checked) {
+            $Tray.Icon = $Amber
+            $Text = 'Alektor | Δεν βλέπει: ' + $Unseen
+            if ($Text.Length -gt 60) { $Text = $Text.Substring(0, 59) + '…' }
+            $Tray.Text = $Text
+        }
+    } else { $HealthState.Text = 'Health / Υγεία — OK' }
 }
 function Switch-AlektorChannel($Scope) {
     if ((Get-AlektorState $Scope) -eq 'ON') { & $Node $Cli off $Scope }
@@ -180,6 +213,8 @@ $CodeItem.Add_Click({ Switch-AlektorChannel 'code' })
 $SensorItem = $Tray.ContextMenuStrip.Items.Add('Sensor Diagnostics / Έλεγχος αισθητήρα')
 $SensorState = $Tray.ContextMenuStrip.Items.Add('Sensor / Αισθητήρας — ...')
 $SensorState.Enabled = $false
+$HealthState = $Tray.ContextMenuStrip.Items.Add('Health / Υγεία — ...')
+$HealthState.Enabled = $false
 $script:Broker = $null
 $script:RestartAt = [DateTime]::MinValue
 $script:StartFailures = 0
@@ -238,6 +273,7 @@ try {
     $Tray.Dispose()
     $Green.Dispose()
     $Grey.Dispose()
+    $Amber.Dispose()
     Write-AlektorLog 'tray stopped'
     $Mutex.ReleaseMutex()
     $Mutex.Dispose()

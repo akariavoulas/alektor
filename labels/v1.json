@@ -1,0 +1,715 @@
+{
+ "schema": 1,
+ "revision": 2026121901,
+ "desktop": {
+  "Stop": [
+   "Stop",
+   "Stop generating",
+   "Stop response",
+   "Stop streaming",
+   "Stop task",
+   "Stop agent",
+   "Cancel request",
+   "Διακοπή",
+   "Διακοπή δημιουργίας",
+   "Διακοπή απάντησης"
+  ],
+  "Allow": [
+   "Allow",
+   "Allow once",
+   "Allow for this session",
+   "Approve",
+   "Approve once",
+   "Να επιτρέπεται",
+   "Να επιτραπεί",
+   "Έγκριση",
+   "Επιτρέπεται"
+  ],
+  "Deny": [
+   "Deny",
+   "Reject",
+   "Don't allow",
+   "Do not allow",
+   "Άρνηση",
+   "Απόρριψη",
+   "Να μην επιτρέπεται"
+  ],
+  "Failed": [
+   "Task failed",
+   "Something went wrong",
+   "Response failed",
+   "Error generating response",
+   "Αποτυχία εργασίας",
+   "Αποτυχία απάντησης",
+   "Κάτι πήγε στραβά"
+  ],
+  "Retry": [
+   "Retry",
+   "Try again",
+   "Επανάληψη",
+   "Δοκιμάστε ξανά",
+   "Δοκίμασε ξανά",
+   "Νέα προσπάθεια"
+  ],
+  "Cancelled": [
+   "Cancelled",
+   "Canceled",
+   "Stopped",
+   "Task cancelled",
+   "Ακυρώθηκε",
+   "Διακόπηκε"
+  ],
+  "Waiting": [
+   "Waiting for approval",
+   "Approval required",
+   "Permission required",
+   "Waiting for input",
+   "Input required",
+   "Claude needs your input",
+   "Αναμονή για έγκριση",
+   "Απαιτείται έγκριση",
+   "Αναμονή για εισαγωγή"
+  ],
+  "Complete": [
+   "Task completed",
+   "Task complete",
+   "Task finished",
+   "Response ready",
+   "Response complete",
+   "Claude has finished",
+   "Η εργασία ολοκληρώθηκε",
+   "Η απάντηση είναι έτοιμη"
+  ],
+  "Code": [
+   "Code",
+   "Κώδικας"
+  ],
+  "Cowork": [
+   "Cowork",
+   "Συνεργασία"
+  ],
+  "Send": {
+   "Claude": [
+    "Send",
+    "Send message",
+    "Send reply",
+    "Αποστολή",
+    "Αποστολή μηνύματος"
+   ],
+   "Cowork": [
+    "Send",
+    "Send message",
+    "Send instruction",
+    "Αποστολή"
+   ],
+   "ChatGPT": [
+    "Send",
+    "Send prompt",
+    "Send message",
+    "Αποστολή",
+    "Αποστολή μηνύματος"
+   ],
+   "Codex": [
+    "Send",
+    "Submit",
+    "Send message",
+    "Αποστολή",
+    "Υποβολή"
+   ],
+   "Cursor": [
+    "Send",
+    "Submit",
+    "Send message",
+    "Αποστολή"
+   ],
+   "VS Code": [
+    "Send",
+    "Submit",
+    "Send Request",
+    "Send message",
+    "Αποστολή"
+   ]
+  },
+  "Families": {
+   "Stop": [
+    "stop",
+    "cancel",
+    "interrupt",
+    "abort",
+    "halt",
+    "διακοπή",
+    "διακοπ*",
+    "ακύρωση",
+    "ακύρωσ*",
+    "σταμάτ*",
+    "σταματ*",
+    "τερματ*"
+   ],
+   "Send": [
+    "send",
+    "submit",
+    "αποστολή",
+    "αποστολ*",
+    "υποβολή",
+    "υποβολ*",
+    "στείλε",
+    "στείλτε"
+   ],
+   "Voice": [
+    "voice",
+    "dictate",
+    "dictation",
+    "talk",
+    "speak",
+    "microphone",
+    "φωνή",
+    "φωνητ*",
+    "υπαγόρευ*",
+    "μικρόφων*",
+    "ομιλ*"
+   ],
+   "Allow": [
+    "allow",
+    "allowed",
+    "approve",
+    "yes",
+    "confirm",
+    "continue",
+    "proceed",
+    "always allow",
+    "να επιτρ*",
+    "επιτρέπ*",
+    "έγκριση",
+    "εγκρίν*",
+    "ναι",
+    "επιβεβαίωσ*",
+    "συνέχεια",
+    "συνέχισ*"
+   ],
+   "Deny": [
+    "deny",
+    "reject",
+    "decline",
+    "refuse",
+    "no",
+    "skip",
+    "dismiss",
+    "don't",
+    "dont",
+    "do not",
+    "not now",
+    "never",
+    "cancel",
+    "άρνηση",
+    "απόρριψ*",
+    "όχι",
+    "να μην",
+    "μην",
+    "παράλειψ*",
+    "ακύρωση",
+    "ακύρωσ*"
+   ]
+  }
+ },
+ "agents": {
+  "Stop": [
+   "Stop generating",
+   "Stop response",
+   "Stop streaming",
+   "Stop generating response",
+   "Stop answering",
+   "Διακοπή δημιουργίας",
+   "Διακοπή απάντησης",
+   "Διακοπή δημιουργίας απάντησης",
+   "Διακοπή παραγωγής",
+   "Σταμάτημα απάντησης"
+  ],
+  "Send": [
+   "Send",
+   "Send message",
+   "Send prompt",
+   "Submit",
+   "Αποστολή",
+   "Αποστολή μηνύματος",
+   "Αποστολή προτροπής",
+   "Υποβολή"
+  ],
+  "Approve": [
+   "Allow",
+   "Approve",
+   "Allow once",
+   "Always allow",
+   "Approve once",
+   "Allow for this session",
+   "Confirm",
+   "Έγκριση",
+   "Επιβεβαίωση",
+   "Να επιτρέπεται",
+   "Να επιτραπεί",
+   "Να επιτραπεί μία φορά",
+   "Επιτρέπεται",
+   "Αποδοχή"
+  ],
+  "Generating": [
+   "Generating",
+   "Generating response",
+   "Working on task",
+   "Δημιουργία απάντησης",
+   "Εκτέλεση εργασίας"
+  ],
+  "Agents": {
+   "ChatGPT": {
+    "Stop": [
+     "Stop",
+     "Stop generating answer",
+     "Stop message",
+     "Διακοπή μηνύματος",
+     "Διακοπή",
+     "Σταμάτημα",
+     "Σταμάτα",
+     "Διακοπή απόκρισης",
+     "Διακοπή ροής"
+    ],
+    "Send": [
+     "Send a message",
+     "Start voice mode",
+     "Use voice mode",
+     "Voice mode",
+     "Use voice",
+     "Start voice chat",
+     "Dictate",
+     "Έναρξη φωνητικής λειτουργίας",
+     "Χρήση φωνητικής λειτουργίας",
+     "Φωνητική λειτουργία",
+     "Χρήση φωνής",
+     "Φωνή",
+     "Έναρξη φωνητικής συνομιλίας",
+     "Υπαγόρευση"
+    ],
+    "Approve": [
+     "Confirm action",
+     "Επιβεβαίωση ενέργειας"
+    ]
+   },
+   "Codex": {
+    "Stop": [
+     "Stop",
+     "Stop task",
+     "Stop agent",
+     "Stop turn",
+     "Cancel task",
+     "Interrupt",
+     "Διακοπή",
+     "Διακοπή εργασίας",
+     "Ακύρωση εργασίας"
+    ],
+    "Send": [
+     "Queue",
+     "Send follow-up",
+     "Start task",
+     "Υποβολή εργασίας",
+     "Έναρξη εργασίας"
+    ],
+    "Approve": [
+     "Approve command",
+     "Allow command",
+     "Yes, proceed",
+     "Έγκριση εντολής",
+     "Ναι, συνέχισε"
+    ]
+   },
+   "Claude web": {
+    "Stop": [
+     "Stop",
+     "Διακοπή"
+    ],
+    "Send": [
+     "Send reply",
+     "Αποστολή απάντησης"
+    ],
+    "Approve": [
+     "Allow always",
+     "Να επιτρέπεται πάντα"
+    ]
+   },
+   "Claude Code web": {
+    "Stop": [
+     "Stop task",
+     "Διακοπή εργασίας"
+    ],
+    "Send": [
+     "Send instruction",
+     "Αποστολή οδηγίας"
+    ],
+    "Approve": [
+     "Allow tool",
+     "Έγκριση εργαλείου"
+    ]
+   },
+   "Gemini": {
+    "Stop": [
+     "Stop",
+     "Stop generating a response",
+     "Διακοπή",
+     "Διακοπή παραγωγής απάντησης"
+    ],
+    "Send": [
+     "Send request",
+     "Αποστολή αιτήματος"
+    ],
+    "Approve": [
+     "Confirm request",
+     "Επιβεβαίωση αιτήματος"
+    ]
+   },
+   "AI Studio": {
+    "Stop": [
+     "Stop",
+     "Stop run",
+     "Διακοπή",
+     "Διακοπή εκτέλεσης"
+    ],
+    "Send": [
+     "Run",
+     "Run prompt",
+     "Εκτέλεση"
+    ],
+    "Approve": [
+     "Approve tool call",
+     "Έγκριση κλήσης εργαλείου"
+    ]
+   },
+   "Copilot": {
+    "Stop": [
+     "Stop",
+     "Stop responding",
+     "Διακοπή",
+     "Διακοπή απόκρισης"
+    ],
+    "Send": [
+     "Submit prompt",
+     "Υποβολή προτροπής"
+    ],
+    "Approve": [
+     "Allow access",
+     "Να επιτραπεί η πρόσβαση"
+    ]
+   },
+   "M365 Copilot": {
+    "Stop": [
+     "Stop",
+     "Stop responding",
+     "Διακοπή"
+    ],
+    "Send": [
+     "Submit prompt",
+     "Υποβολή προτροπής"
+    ],
+    "Approve": [
+     "Allow access",
+     "Να επιτραπεί η πρόσβαση"
+    ]
+   },
+   "Perplexity": {
+    "Stop": [
+     "Stop",
+     "Stop search",
+     "Διακοπή",
+     "Διακοπή αναζήτησης"
+    ],
+    "Send": [
+     "Ask",
+     "Ask follow-up",
+     "Ερώτηση"
+    ],
+    "Approve": [
+     "Confirm action",
+     "Επιβεβαίωση ενέργειας"
+    ]
+   },
+   "Grok": {
+    "Stop": [
+     "Stop",
+     "Stop thinking",
+     "Διακοπή",
+     "Διακοπή σκέψης"
+    ],
+    "Send": [
+     "Send query",
+     "Αποστολή ερωτήματος"
+    ],
+    "Approve": [
+     "Allow tool",
+     "Έγκριση εργαλείου"
+    ]
+   },
+   "DeepSeek": {
+    "Stop": [
+     "Stop",
+     "Stop generation",
+     "Διακοπή"
+    ],
+    "Send": [
+     "Send question",
+     "Αποστολή ερώτησης"
+    ],
+    "Approve": [
+     "Confirm action",
+     "Επιβεβαίωση ενέργειας"
+    ]
+   },
+   "Le Chat": {
+    "Stop": [
+     "Stop",
+     "Stop generation",
+     "Διακοπή"
+    ],
+    "Send": [
+     "Ask",
+     "Ερώτηση"
+    ],
+    "Approve": [
+     "Allow tool",
+     "Έγκριση εργαλείου"
+    ]
+   },
+   "Meta AI": {
+    "Stop": [
+     "Stop",
+     "Stop responding",
+     "Διακοπή"
+    ],
+    "Send": [
+     "Ask Meta AI",
+     "Ρωτήστε το Meta AI"
+    ],
+    "Approve": [
+     "Confirm action",
+     "Επιβεβαίωση ενέργειας"
+    ]
+   },
+   "Manus": {
+    "Stop": [
+     "Stop",
+     "Stop task",
+     "Διακοπή",
+     "Διακοπή εργασίας"
+    ],
+    "Send": [
+     "Start task",
+     "Έναρξη εργασίας"
+    ],
+    "Approve": [
+     "Take over",
+     "Ανάληψη ελέγχου"
+    ]
+   },
+   "GitHub Copilot": {
+    "Stop": [
+     "Stop",
+     "Stop task",
+     "Stop agent",
+     "Διακοπή",
+     "Διακοπή εργασίας"
+    ],
+    "Send": [
+     "Send now",
+     "Send request",
+     "Αποστολή αιτήματος"
+    ],
+    "Approve": [
+     "Approve and run",
+     "Έγκριση και εκτέλεση"
+    ]
+   },
+   "Jules": {
+    "Stop": [
+     "Stop task",
+     "Stop",
+     "Διακοπή εργασίας",
+     "Διακοπή"
+    ],
+    "Send": [
+     "Start task",
+     "Έναρξη εργασίας"
+    ],
+    "Approve": [
+     "Approve plan",
+     "Έγκριση σχεδίου"
+    ]
+   },
+   "Lovable": {
+    "Stop": [
+     "Stop",
+     "Stop editing",
+     "Διακοπή",
+     "Διακοπή επεξεργασίας"
+    ],
+    "Send": [
+     "Send request",
+     "Αποστολή αιτήματος"
+    ],
+    "Approve": [
+     "Implement plan",
+     "Υλοποίηση σχεδίου"
+    ]
+   },
+   "Bolt": {
+    "Stop": [
+     "Stop",
+     "Stop agent",
+     "Διακοπή"
+    ],
+    "Send": [
+     "Send request",
+     "Αποστολή αιτήματος"
+    ],
+    "Approve": [
+     "Approve changes",
+     "Έγκριση αλλαγών"
+    ]
+   },
+   "v0": {
+    "Stop": [
+     "Stop",
+     "Stop generation",
+     "Διακοπή"
+    ],
+    "Send": [
+     "Send request",
+     "Αποστολή αιτήματος"
+    ],
+    "Approve": [
+     "Confirm action",
+     "Επιβεβαίωση ενέργειας"
+    ]
+   },
+   "Replit Agent": {
+    "Stop": [
+     "Stop agent",
+     "Stop task",
+     "Διακοπή εργασίας"
+    ],
+    "Send": [
+     "Send request",
+     "Αποστολή αιτήματος"
+    ],
+    "Approve": [
+     "Approve plan",
+     "Έγκριση σχεδίου"
+    ]
+   },
+   "Cursor": {
+    "Stop": [
+     "Stop agent",
+     "Cancel request",
+     "Stop generation",
+     "Ακύρωση αιτήματος"
+    ],
+    "Send": [
+     "Send request",
+     "Αποστολή αιτήματος"
+    ],
+    "Approve": [
+     "Run command",
+     "Εκτέλεση εντολής"
+    ]
+   },
+   "Windsurf": {
+    "Stop": [
+     "Stop Cascade",
+     "Stop agent",
+     "Cancel request",
+     "Ακύρωση αιτήματος"
+    ],
+    "Send": [
+     "Send to Cascade",
+     "Αποστολή στο Cascade"
+    ],
+    "Approve": [
+     "Accept changes",
+     "Αποδοχή αλλαγών"
+    ]
+   },
+   "VS Code": {
+    "Stop": [
+     "Cancel request",
+     "Stop request",
+     "Stop agent",
+     "Stop chat request",
+     "Cancel generation",
+     "Cancel (Escape)",
+     "Stop (Escape)",
+     "Cancel chat request",
+     "Cancel request (Escape)",
+     "Διακοπή (Escape)",
+     "Ακύρωση αιτήματος",
+     "Διακοπή αιτήματος"
+    ],
+    "Send": [
+     "Send request",
+     "Submit request",
+     "Send chat request",
+     "Send (Enter)",
+     "Send Request (Enter)",
+     "Αποστολή (Enter)",
+     "Αποστολή αιτήματος",
+     "Υποβολή αιτήματος"
+    ],
+    "Approve": [
+     "Allow tool",
+     "Approve command",
+     "Accept changes",
+     "Έγκριση εντολής",
+     "Αποδοχή αλλαγών"
+    ]
+   },
+   "JetBrains": {
+    "Stop": [
+     "Stop agent",
+     "Cancel request",
+     "Stop generation",
+     "Ακύρωση αιτήματος"
+    ],
+    "Send": [
+     "Send request",
+     "Αποστολή αιτήματος"
+    ],
+    "Approve": [
+     "Approve command",
+     "Έγκριση εντολής"
+    ]
+   },
+   "Zed": {
+    "Stop": [
+     "Stop agent",
+     "Cancel request",
+     "Ακύρωση αιτήματος"
+    ],
+    "Send": [
+     "Send request",
+     "Αποστολή αιτήματος"
+    ],
+    "Approve": [
+     "Allow tool",
+     "Έγκριση εργαλείου"
+    ]
+   },
+   "Warp": {
+    "Stop": [
+     "Stop agent",
+     "Cancel request",
+     "Ακύρωση αιτήματος"
+    ],
+    "Send": [
+     "Send request",
+     "Αποστολή αιτήματος"
+    ],
+    "Approve": [
+     "Approve command",
+     "Έγκριση εντολής"
+    ]
+   }
+  }
+ }
+}

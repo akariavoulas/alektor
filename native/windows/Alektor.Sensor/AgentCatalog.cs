@@ -11,12 +11,13 @@ internal sealed record Agent(string Id, string Channel, string Home, string[] Pr
     internal bool Generic => Id == "Other AI";
 }
 
-// Embedded resource only. The publisher's helper signature covers both the
-// catalog and the code interpreting it. No selectors are read from user profiles.
+// Embedded resource. The publisher's helper signature covers both the catalog and
+// the code interpreting it. A label file can replace button names afterwards
+// (see Labels). It can never add a process, a site, a package or an agent.
 internal sealed record AgentCatalog(Dictionary<string,string> Browsers, Dictionary<string,string> Packages,
     Dictionary<string,string> Hooks, string[] Stop, string[] Send, string[] Approve, string[] Generating, Agent[] Agents)
 {
-    internal static readonly AgentCatalog Current = Load();
+    internal static readonly AgentCatalog Current = Labels.Apply(Load());
     private static AgentCatalog Load()
     {
         using var stream = typeof(AgentCatalog).Assembly.GetManifestResourceStream("Alektor.Sensor.agents.json")!;
@@ -26,10 +27,33 @@ internal sealed record AgentCatalog(Dictionary<string,string> Browsers, Dictiona
     internal static AgentCatalog Read(Stream stream)
     {
         if (stream.Length > 65536) throw new InvalidDataException();
-        var c = JsonSerializer.Deserialize<AgentCatalog>(stream, new JsonSerializerOptions {
+        return Checked(JsonSerializer.Deserialize<AgentCatalog>(stream, new JsonSerializerOptions {
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
             RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true
-        }) ?? throw new InvalidDataException();
+        }) ?? throw new InvalidDataException());
+    }
+
+    // Button names only. An agent that this helper does not know is skipped, so a
+    // newer file still works with an older helper.
+    internal AgentCatalog WithLabels(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+        static string[] List(JsonElement parent, string name, string[] current) =>
+            parent.TryGetProperty(name, out var value) ? Labels.Strings(value) : current;
+        var agents = Agents;
+        if (data.TryGetProperty("Agents", out var map))
+        {
+            if (map.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+            agents = [.. Agents.Select(a => a.Generic || !map.TryGetProperty(a.Id, out var one) ? a :
+                one.ValueKind != JsonValueKind.Object ? throw new InvalidDataException() :
+                a with { Stop = List(one, "Stop", a.Stop), Send = List(one, "Send", a.Send), Approve = List(one, "Approve", a.Approve) })];
+        }
+        return Checked(this with { Agents = agents, Stop = List(data, "Stop", Stop), Send = List(data, "Send", Send),
+            Approve = List(data, "Approve", Approve), Generating = List(data, "Generating", Generating) });
+    }
+
+    private static AgentCatalog Checked(AgentCatalog c)
+    {
         static bool Invalid(string s) => string.IsNullOrWhiteSpace(s) || s.Length > 96 || s.Any(char.IsControl);
         var ids = new HashSet<string>();
         var sites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -121,6 +145,18 @@ internal sealed class AgentEvidence(Profiles rules, Agent agent)
     }
     public string Controls => controls.Count == 0 ? "—" : string.Join(" | ", controls);
     public bool Running, Ready, Approval, Cancelled, Done, Failed;
+    // True when this snapshot showed a message box, even one without any known name.
+    public bool Composer { get; private set; }
+    // What the buttons around the message box do, whatever they are called.
+    public void Behavior(Signals signals, bool pending)
+    {
+        if (agent.Generic) return;
+        Composer = signals.Composer;
+        void Note(string label) { if (controls.Count < 6) controls.Add(label); }
+        if (signals.Running && !Running) { Running = true; Note(signals.Label ?? "Behavior stop"); }
+        else if (signals.Ready && !Ready && !Running) { Ready = true; Note("Behavior composer"); }
+        if (signals.Approval && !Approval && (pending || Running)) { Approval = true; Note("Behavior answers"); }
+    }
     public void Include(bool button, string? name, bool enabled = true, string? id = null)
     {
         // Only allowlisted static IDs. Never retain a provider's raw accessible

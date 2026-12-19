@@ -175,6 +175,25 @@ async function mcpSession(messages) {
   assert.strictEqual(received[0].message, 'All tests pass.');
   console.log('✔ Codex turn complete → alert with last message');
 
+  // 6b. The Codex desktop app names a new conversation with a hidden turn. No alert for that one.
+  {
+    const two = value => String(value).padStart(2, '0'), today = new Date();
+    const day = path.join(home, '.codex', 'sessions', String(today.getFullYear()), two(today.getMonth() + 1), two(today.getDate()));
+    const saved = '01a28d41-75b7-7863-89ff-11a367d73792', hidden = '01a28d41-8368-7920-8f0f-21c59ad1e737';
+    fs.mkdirSync(day, { recursive: true });
+    fs.writeFileSync(path.join(day, 'rollout-2026-12-19T09-43-27-' + saved + '.jsonl'), '');
+    const turn = (id, answer) => JSON.stringify({ type: 'agent-turn-complete', 'thread-id': id, client: 'Codex Desktop',
+      'input-messages': ['x'], 'last-assistant-message': answer });
+    received = [];
+    await runProcess(['hook', 'codex', turn(hidden, JSON.stringify({ title: 'Fix the tests', description: 'tests' }))]);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    assert.strictEqual(received.length, 0, 'the title turn must stay silent');
+    assert.match(fs.readFileSync(path.join(home, '.alektor', 'alektor.log'), 'utf8'), /\] hook Codex title turn\n/);
+    await run(['hook', 'codex', turn(saved, 'The file is there.')]);
+    assert.strictEqual(received[0].message, 'The file is there.');
+    console.log('✔ Codex desktop title turn → no alert, the real turn → alert');
+  }
+
   // 7. Greek language
   received = [];
   await run(['notify', '--event', 'approval'], '', { ALEKTOR_LANG: 'el' });

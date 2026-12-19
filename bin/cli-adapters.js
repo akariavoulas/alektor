@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { read, save, json, record, digest, atomic } = require('./settings');
 const { home } = require('./alerts.cjs');
@@ -143,4 +144,30 @@ function classify(kind, input, event) {
   }
 }
 
-module.exports = { install, remove, installed, classify };
+// The Codex desktop app names a new conversation with a hidden turn of its own
+// and reports the end of that turn like any other. The hidden turn is not saved
+// as a conversation and its answer is the title, as data. Anything less certain
+// is a real turn: when the folder of saved conversations cannot answer, alert.
+function codexTitleTurn(input, now = Date.now()) {
+  const id = input?.['thread-id'];
+  if (input?.client !== 'Codex Desktop' || typeof id !== 'string' || !/^[0-9a-f-]{16,64}$/i.test(id)) return false;
+  let answer;
+  try { answer = JSON.parse(input['last-assistant-message']); } catch { return false; }
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer) ||
+      Object.keys(answer).sort().join() !== 'description,title') return false;
+  const root = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
+  let others = 0;
+  for (const back of [0, 1]) {
+    const day = new Date(now - back * 86400000);
+    const two = value => String(value).padStart(2, '0');
+    let names;
+    try { names = fs.readdirSync(path.join(root, String(day.getFullYear()), two(day.getMonth() + 1), two(day.getDate()))); }
+    catch { continue; }
+    if (names.some(name => name.endsWith('-' + id + '.jsonl'))) return false;
+    others += names.filter(name => /^rollout-.*\.jsonl$/.test(name)).length;
+  }
+  // Only a folder that holds the saved conversations can say that this one is not saved.
+  return others > 0;
+}
+
+module.exports = { install, remove, installed, classify, codexTitleTurn };

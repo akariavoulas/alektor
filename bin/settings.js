@@ -8,6 +8,8 @@ const backups = path.join(home, 'backups');
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const record = file => path.join(backups, digest(file) + '.json');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+// Files that this process wrote. The scheduled check reports what it had to put back.
+const changed = [];
 
 function read(file) {
   try {
@@ -139,6 +141,7 @@ function save(file, content, before, desktop = false) {
   } else if (before === null || digest(before) !== state.installed) state.edited = true;
   atomic(file, content, before);
   atomic(record(file), JSON.stringify({ ...state, installed: digest(content) }));
+  changed.push(file);
 }
 
 // Serialize the tray worker with interactive changes and uninstall. Hooks
@@ -172,4 +175,4 @@ function lockSettings(background) {
   }
 }
 
-module.exports = { lockSettings, read, parse, json, patch, save, digest, record, snapshot, atomic };
+module.exports = { lockSettings, read, parse, json, patch, save, digest, record, snapshot, atomic, changed };

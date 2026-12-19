@@ -73,6 +73,12 @@ Install the resulting file through the normal Windows UI. The per-user installat
 
 The label-only path applies exclusively to the original profiles.json. Any change to bin/agent-profiles.json needs a full helper and installer rebuild. Keep the previous staging directory, the original signed helper and the same publisher. Edit the existing labels in `native/windows/Alektor.Sensor/profiles.json`, increase `ALEKTOR_REVISION` and run `npm.cmd run test:sensor` followed by `npm.cmd run sensor:profiles`. This replaces the sparse package only. Sign the new MSIX, pack and sign the new installer as in steps 3–5. The helper loads labels only from a protected, signed installed identity package and falls back to embedded defaults if unavailable or invalid. Changes to executable names, app identities, channels or the schema require a new helper. This update path still needs verification on a signed installation.
 
+## 2.6.1
+
+Version 2.6.1 changes the helper, so all three files are built and signed again in the order above. The identity package becomes `2.6.1.<revision>`. Any revision works for the first package of 2.6.1, for example `1`.
+
+The control names that the installed program may fetch are in `labels/v1.json`. Generate the file with `npm.cmd run labels` after any change to the names in `bin/agent-profiles.json` or `native/windows/Alektor.Sensor/profiles.json`, and raise `BUILTIN` in `bin/labels.js` in the same change. The revision in the file is a date and a counter (`2026121901`). Installed copies take the file only from `main`, only when its revision is higher than the one they were built with. To change names between releases, make the same change (names, a higher `BUILTIN`, `npm.cmd run labels`), run `npm.cmd test`, which compares the file with its sources, and put only `labels/v1.json` on `main`. No signing is needed for it. The file cannot add apps, processes or code.
+
 ## Optional background tabs since revision 5
 
 `sensor:pack` generates the unpacked Manifest V3 folder from `browser/`, the signed helper's built-in catalog and `installer/browser-build.js`. The installed copy is in `%LOCALAPPDATA%\Programs\Alektor\Browser`. The source template alone is incomplete. No separate extension signing or publishing is part of this test build. The public manifest key keeps the unpacked ID stable. The installed files are writable by the current user, so load only the copy from an installer you trust.

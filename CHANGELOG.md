@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.6.1 — Unreleased
+
+- Keep a Claude Desktop turn when UI Automation briefly loses an element at the end of a reply (0x80040201). The helper retries for up to eight seconds and reports why a turn was dropped. Before, that moment discarded the turn and no alert came.
+- Recognise running, finished and waiting for approval from behaviour as well as from exact control names: a stop-type button beside the message box, another button in the place of Send, Send coming back, pairs of allow and deny buttons, and one allow-type button that comes up above the message box during a reply (the Claude app showed only "Allow for this session" for ten minutes without an alert). Read Chat, Code and Cowork from the Claude app's mode switch. A window that stays unreadable is reported as such.
+- Prefer the official signal. While a hook reports a turn, the screen reading of the same place is left to it. When a Claude Code turn ends and no hook has spoken, the local session list ends the turn.
+- Repair connections without waiting for the five-minute check: at start, when a turn ends without a hook, when a settings file with an Alektor connection changes, and when an agent app restarts or changes version.
+- Stay silent for the hidden turn with which the Codex desktop app names a new conversation. Before, the first request of every new conversation gave a "done" alert about three seconds after it was sent, and a second one at the real end.
+- Count the Codex `notify` as connected when the Codex desktop app has put its own program first and passes the turn on to Alektor. Before, the installer summary said that the setup of OpenAI Codex was not completed, although the alerts arrived. The line is never edited; when that program or the Node it would start is gone, the summary says so.
+- Say when Alektor cannot see an app: one alert per problem per 20 hours for silent hooks, an unreadable app or a helper that stays down. The Windows tray shows an orange icon, the app names in the tooltip and a Health line in the menu.
+- Fetch the control names as data from `labels/v1.json` in this repository, at most once a day. Names only, with a schema and size check. The helper checks them again, the broker returns to the previous names when the helper refuses or cannot run with them. `alektor config labelUpdates false` turns the request off.
+
 ## 2.6.0 — Unreleased
 
 - Add a Windows sensor with UI Automation, optional signed notification identity, local task tracking, and English/Greek diagnostics. Chat and Code also control monitoring without restarting Claude.

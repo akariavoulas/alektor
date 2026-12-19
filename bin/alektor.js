@@ -24,7 +24,7 @@ const crypto = require('node:crypto');
 const broker = require('./event-broker');
 const { Hooks } = require('./agent-profiles.json');
 const { apps, identity, conversation } = require('./task-state');
-const VERSION = '2.6.0';
+const VERSION = '2.6.1';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 
 // ---------------------------------------------------------------- config
@@ -42,6 +42,7 @@ const DEFAULTS = {
   phonePlatform: 'ios', // 'ios' | 'android' | 'both'. Android uses verified HTTPS App Links where available.
   exactPhoneLinks: false, // opt into supported conversation links on sensor installs
   desktopPopup: true, // also show a desktop notification when possible
+  labelUpdates: true, // once a day, fetch the current button names of the supported apps (names only, never code)
   approvalRepeat: 2, // phone alerts sent for each approval request (each one rings + vibrates)
   repeatGapSeconds: 1, // seconds between the repeated phone alerts
 };
@@ -195,6 +196,8 @@ async function hook(kind, raw) {
   if (kind === 'claude') {
     p = claudeEvent(input, loadConfig());
   } else if (kind === 'codex') {
+    // One fixed line, so that a log can show that the hidden turn was seen and dropped.
+    if (require('./cli-adapters').codexTitleTurn(input)) return logStep('hook Codex title turn');
     const message = input['last-assistant-message'];
     p = /approval|permission|input/i.test(input.type) ? { event: 'approval' }
       : { event: 'done', message: typeof message === 'string' ? message.replace(/\s+/g, ' ').trim() : undefined };
@@ -223,6 +226,14 @@ async function hook(kind, raw) {
     const dest = target(extra ? {} : input, kind === 'copilot' ? 'Copilot CLI' : kind);
     background('_deliver', { ...p, channel: 'code', target: dest, source: 'hook', kind,
       id: identity(input, dest), pid: input.window_pid || input.vscode_pid, subagent: !!input.agent_id });
+  } else if (kind === 'claude' && typeof input.session_id === 'string' && broker.installed()) {
+    // Nothing to announce, but the broker learns that the hooks of this session
+    // run, and that a turn began which the hooks will also end. No text leaves.
+    const dest = target(input, kind);
+    const editor = { Code: 'VS Code', 'Code - Insiders': 'VS Code', Cursor: 'Cursor', Windsurf: 'Windsurf', Zed: 'Zed' }[dest.app];
+    background('_mark', { mark: input.hook_event_name === 'UserPromptSubmit' ? 'start' : 'seen',
+      app: editor || Hooks.claude, id: identity({ session_id: input.session_id }, dest), pid: editor ? dest.pid : undefined,
+      host: /desktop/i.test(process.env.CLAUDE_CODE_ENTRYPOINT || '') ? 'desktop' : undefined });
   }
 }
 
@@ -474,7 +485,11 @@ async function main() {
       return;
     case '_recheck':
       if (fs.existsSync(path.join(HOME_DIR, 'desktop-installed'))) {
-        setup('all', process.platform, { automatic: true, silent: true });
+        const rows = setup('all', process.platform, { automatic: true, silent: true });
+        // Say which connections had to be put back. App names only, no path.
+        const { changed } = require('./settings');
+        const restored = [...new Set(rows.filter(r => changed.includes(r.file)).map(r => String(r.name).replace(/[^A-Za-z0-9 ]/g, '').trim().replaceAll(' ', '_')))];
+        if (restored.length) logStep('self-repair restored ' + restored.filter(Boolean).slice(0, 12).join(' '));
       }
       return;
     case 'on':
@@ -556,6 +571,9 @@ async function main() {
       return hook(rest[0], argv.at(-1));
     case '_deliver':
       return notify(JSON.parse(await readStdin()), true);
+    case '_mark':
+      await broker.request(JSON.parse(await readStdin()));
+      return;
     case '_repeat': {
       const p = JSON.parse(await readStdin());
       const cfg = loadConfig();

@@ -44,14 +44,18 @@ function observation(raw) {
       !['running', 'ready', 'complete', 'settling', 'approval', 'cancelled', 'failed', 'lost', 'unknown', 'background'].includes(state) ||
       !Number.isSafeInteger(raw.Pid) || raw.Pid <= 0 || !Number.isSafeInteger(raw.Window) || !raw.Window) return;
   const profile = profiles.get(app);
-  if (!profile && !['Claude', 'Cowork'].includes(app)) return;
-  const allowed = profile ? [...profile.Processes] : [process];
+  // The Code mode of the Claude desktop app. The hooks of a local session carry
+  // the same name, so the two sources meet in one correlation.
+  const desktopCode = app === 'Claude Code';
+  if (!profile && !['Claude', 'Cowork', 'Claude Code'].includes(app)) return;
+  const allowed = profile ? [...profile.Processes] : [desktopCode ? 'Claude' : process];
   if (Object.values(Packages).includes(app)) allowed.push('ApplicationFrameHost', 'Packaged');
   if (profile?.Sites.length || app === 'Other AI') allowed.push(...browsers);
   if (app === 'Other AI' || app === 'ChatGPT') allowed.push('Unknown');
   if (typeof raw.Process !== 'string') return;
   const name = allowed.find(x => x.toLowerCase() === raw.Process.toLowerCase());
-  if (!name || (!profile && state === 'settling' && app !== 'Claude')) return;
+  if (!name || (!profile && state === 'settling' && !['Claude', 'Claude Code'].includes(app))) return;
+  if (desktopCode) Object.assign(target, { app: 'Claude', homeUrl: 'claude://code' });
   if (app === 'Other AI' && state === 'approval') return;
   if (browsers.includes(name)) {
     target.app = name;
@@ -133,7 +137,7 @@ class Tasks {
     if (state === 'settling' || now - t.ready < 2000) return;
     this.active.delete(key);
     if (t.ready - t.start < minSeconds * 1000) return;
-    return { ...o, cycle: t.cycle, event: 'done' };
+    return { ...o, cycle: t.cycle, event: 'done', start: t.start };
   }
 }
 

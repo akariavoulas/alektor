@@ -11,7 +11,7 @@ internal sealed record Observation(string App, string State, string Source = "ui
 
 internal sealed class Evidence(Profiles profiles, App app, bool interrupted, bool browser = false)
 {
-    private bool stop, send, allow, deny, error, waiting, done;
+    private bool stop, send, allow, deny, error, waiting, done, answers;
     private bool aborted = interrupted;
     private readonly List<string> matches = [];
     public readonly Dictionary<string, int> Errors = [];
@@ -58,7 +58,25 @@ internal sealed class Evidence(Profiles profiles, App app, bool interrupted, boo
         if (!matches.Contains(match)) matches.Add(match);
     }
 
-    public string State => aborted ? "cancelled" : waiting || (allow && deny) ? "approval" :
+    // What the buttons around the message box do, whatever they are called. Two
+    // answers side by side, or one that came up alone, count only while a reply
+    // is under way.
+    public void Behavior(Signals signals, bool turn)
+    {
+        void Note(string label)
+        {
+            if (!browser && app.Id == "Claude" && matches.Count < 6 && !matches.Contains(label)) matches.Add(label);
+        }
+        if (signals.Running && !stop) { stop = true; Note(signals.Label ?? "Behavior stop"); }
+        else if (signals.Ready && !send && !stop) { send = true; Note("Behavior composer"); }
+        if ((signals.Approval || signals.Asked) && (turn || stop) && !(allow && deny))
+        {
+            answers = true;
+            Note(signals.Approval ? "Behavior answers" : "Behavior answer");
+        }
+    }
+
+    public string State => aborted ? "cancelled" : waiting || (allow && deny) || answers ? "approval" :
             stop ? "running" : error ? "failed" : done ? "complete" : send ? "ready" : "unknown";
 
     public static string Toast(Profiles profiles, IEnumerable<string> text)
@@ -81,6 +99,7 @@ internal sealed class ClaudeReply
     private bool active, cancelled, completed;
     private long seen;
     private long? ending;
+    public bool Active => active;
 
     public string Update(Evidence evidence, long now, bool minimized = false)
     {

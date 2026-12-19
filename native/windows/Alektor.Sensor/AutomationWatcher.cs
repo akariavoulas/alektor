@@ -11,12 +11,15 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
     private const TreeScope Subtree = TreeScope.TreeScope_Subtree;
     private const TreeScope Descendants = TreeScope.TreeScope_Descendants;
     private const int ControlType = 30003, Name = 30005, Enabled = 30010, AutomationId = 30011, Offscreen = 30022;
-    private const int Button = 50000, Edit = 50004, Status = 50017, Tab = 50019, ListItem = 50007;
+    private const int Button = 50000, Edit = 50004, Status = 50017, Tab = 50019, ListItem = 50007, RadioButton = 50013;
+    private const int Bounds = 30001;
     private const int Selected = 30079, Invoke = 20009, SelectionChanged = 20012;
     private const int Value = 30045, Document = 50030, ClassName = 30012;
     private static readonly AgentCatalog catalog = AgentCatalog.Current;
     private IUIAutomationCondition genericButtons = null!, genericControls = null!, chatComposer = null!,
-        newChat = null!, addresses = null!, visibleDocs = null!;
+        newChat = null!, addresses = null!, visibleDocs = null!, selectedItem = null!, modes = null!;
+    // Dedicated agent apps only. An editor or a terminal can be open all day with no agent in it.
+    private readonly Dictionary<string, Sight> sight = [];
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     private readonly Dictionary<nint, Surface> watched = [];
     private IUIAutomation api = null!;
@@ -52,7 +55,10 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         public bool Browser, Detached;
         public Observation? Last;
         public ClaudeReply? Reply;
-        public long Next, Rescan;
+        public readonly Composer Composer = new(rules.Families);
+        public long Next, Rescan, Fault;
+        public int Title;
+        public bool Generating;
         public int Dirty = 1, Aborted, Completed, Navigation;
         public bool InvokeSubscribed;
         public void HandleStructureChangedEvent(IUIAutomationElement sender, StructureChangeType change, int[] ids)
@@ -92,12 +98,18 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         api = new CUIAutomation8();
         if (api is IUIAutomation2 v2) { v2.ConnectionTimeout = 1500; v2.TransactionTimeout = 2000; }
         cache = api.CreateCacheRequest();
-        foreach (var prop in new[] { Name, ControlType, Offscreen, AutomationId, Enabled }) cache.AddProperty(prop);
+        foreach (var prop in new[] { Name, ControlType, Offscreen, AutomationId, Enabled, Bounds }) cache.AddProperty(prop);
         var selection = api.CreateCacheRequest();
         selection.AddProperty(ControlType);
-        controls = api.CreateOrConditionFromArray([Type(Button), Type(Status)]);
+        // An edit field is located, never read: no value, no text pattern, no name.
+        controls = api.CreateOrConditionFromArray([Type(Button), Type(Status), Type(Edit)]);
         IUIAutomationCondition Names(IEnumerable<string> names) => api.CreateOrConditionFromArray(
             names.Select(label => api.CreatePropertyCondition(Name, label)).ToArray());
+        selectedItem = api.CreateAndCondition(api.CreateOrCondition(Type(Tab), Type(ListItem)),
+            api.CreatePropertyCondition(Selected, true));
+        // The mode switch of the Claude app was a tab strip. It is a pair of radio buttons now.
+        modes = api.CreateAndCondition(Type(RadioButton), api.CreateAndCondition(
+            api.CreatePropertyCondition(Selected, true), Names(profiles.Code.Concat(profiles.Cowork))));
         genericButtons = api.CreateAndCondition(Type(Button), Names(catalog.GenericLabels));
         genericControls = api.CreateOrCondition(genericButtons, api.CreateAndCondition(Type(Status),
             Names(profiles.Failed.Concat(profiles.Cancelled))));
@@ -138,7 +150,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
             {
                 if (mask != channels || now < surface.Next ||
                     (Interlocked.Exchange(ref surface.Dirty, 0) == 0 && now < surface.Rescan)) continue;
-                try { Inspect(hwnd, surface); }
+                try { Inspect(hwnd, surface); surface.Fault = 0; }
                 catch (COMException ex) when (surface.Profile == null && ex.HResult == unchecked((int)0x80040201))
                 {
                     // UIA_E_ELEMENTNOTAVAILABLE. The provider can replace the
@@ -146,10 +158,31 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
                     Inactive(hwnd, surface, "unavailable", surface.Active);
                     surface.Detached = true;
                 }
-                catch
+                catch (Exception ex)
                 {
-                    if (surface.Profile != null) Lost(surface);
-                    else Inactive(hwnd, surface, "unavailable", surface.Active);
+                    if (surface.Profile == null) Inactive(hwnd, surface, "unavailable", surface.Active);
+                    else
+                    {
+                        // The app repaints its page when a reply ends, and an element of
+                        // the old page can vanish between two calls. That is no navigation:
+                        // keep the turn and read again. Only a window that stays unreadable
+                        // is given up, and then found again from its handle.
+                        Watch("Claude", false, hwnd, surface, now);
+                        if (surface.Fault == 0)
+                        {
+                            surface.Fault = now;
+                            // For the local log only. This state is not sent to the broker.
+                            report(new Observation(surface.Last?.App ?? surface.Profile.Id, "unavailable", "uia", surface.Pid, hwnd,
+                                Process: surface.Process) { Controls = $"retry 0x{ex.HResult:X8}" });
+                        }
+                        if (now - surface.Fault < 8000) Interlocked.Exchange(ref surface.Dirty, 1);
+                        else
+                        {
+                            Lost(surface, $"error 0x{ex.HResult:X8}");
+                            surface.Detached = true;
+                            surface.Fault = 0;
+                        }
+                    }
                 }
                 // Avoid expensive, repeated scans on unrelated dynamic sites.
                 surface.Next = now + (surface.Last?.App == "Browser" ? 1500 : 350);
@@ -183,11 +216,11 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         foreach (var (hwnd, s) in watched.ToArray())
         {
             if (!s.Detached && visible.GetValueOrDefault(hwnd) == s.Pid &&
-                (s.Browser || (mask & (s.Agent?.Bit ?? 1)) != 0) &&
+                (s.Browser || (mask & (s.Agent?.Bit ?? 3)) != 0) &&
                 (s.Agent?.Generic != true || s.Last?.State is "running" or "settling" || hwnd == GetForegroundWindow()))
                 continue;
             if (s.Detached && s.Profile == null) Park(s);
-            else Lost(s);
+            else Lost(s, "window");
             watched.Remove(hwnd);
             Try(() => api.RemoveStructureChangedEventHandler(s.Root, s));
             Try(() => api.RemovePropertyChangedEventHandler(s.Root, s));
@@ -217,7 +250,8 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
                     if (hwnd != GetForegroundWindow() || pid == Environment.ProcessId) return;
                     agent = catalog.Other;
                 }
-                if (!browser && (mask & (agent?.Bit ?? 1)) == 0) return;
+                // The Claude app holds a chat mode and a code mode in one window.
+                if (!browser && (mask & (agent?.Bit ?? 3)) == 0) return;
                 if (agent != null && !generic)
                 {
                     if (!agent.Processes.Contains(name, StringComparer.OrdinalIgnoreCase) &&
@@ -387,6 +421,7 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
                 for (int i = controlsNow.Length - 1; i >= 0; --i)
                 {
                     var c = controlsNow.GetElement(i);
+                    if (c.CachedControlType == Edit) continue;
                     evidence.Include(c.CachedControlType == Button, c.CachedName, c.CachedIsEnabled != 0, c.CachedAutomationId);
                 }
                 PublishBackground(b, evidence, now);
@@ -462,14 +497,21 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         SubscribeInvoke(s);
         var buttons = page.FindAllBuildCache(Descendants, agent.Generic ? genericControls : controls, cache);
         var evidence = new AgentEvidence(profiles, agent);
+        var frame = agent.Generic ? null : new List<Control>();
         // Long chat histories can exceed 512 buttons. Include the composer at
         // the end of the tree and never treat a truncated scan as completion.
         for (int i = buttons.Length - 1; i >= 0; --i)
         {
             var b = buttons.GetElement(i);
             if (b.CachedIsOffscreen != 0) continue;
-            evidence.Include(b.CachedControlType == Button, b.CachedName, b.CachedIsEnabled != 0, b.CachedAutomationId);
+            int type = b.CachedControlType;
+            if (frame != null && type is Button or Edit && frame.Count < 1024) frame.Add(Shape(b, type));
+            if (type != Edit) evidence.Include(type == Button, b.CachedName, b.CachedIsEnabled != 0, b.CachedAutomationId);
         }
+        if (frame != null) evidence.Behavior(s.Composer.Observe(frame), s.Turn?.Pending == true);
+        if (!s.Browser && agent.Id is "ChatGPT" or "Codex" or "Copilot" or "Perplexity")
+            Watch(agent.Id, evidence.Running || evidence.Ready || evidence.Approval || evidence.Done || evidence.Failed ||
+                evidence.Cancelled || evidence.Composer, hwnd, s, Environment.TickCount64);
         if (agent.Id == "ChatGPT" && !evidence.Running && !evidence.Ready)
             Try(() => {
                 if (page.FindFirst(Descendants, chatComposer) != null) evidence.EmptyComposer();
@@ -490,13 +532,29 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         }
     }
 
-    private void Lost(Surface s)
+    // The reason is one of a few fixed words or an HRESULT. It stays in the local log.
+    private void Lost(Surface s, string? reason = null)
     {
-        if (s.Last is { } last) report(last with { State = "lost", Url = null, Controls = null });
+        if (s.Last is { } last) report(last with { State = "lost", Url = null, Controls = reason });
         s.Turn = null;
         s.Active = null;
         s.Reply = null;
         s.Last = null;
+    }
+
+    private static Control Shape(IUIAutomationElement e, int type)
+    {
+        var r = e.CachedBoundingRectangle;
+        return new(type == Button, type == Edit, type == Button ? e.CachedName : null, e.CachedIsEnabled != 0,
+            r.left, r.top, r.right, r.bottom);
+    }
+
+    // Says once that an app was in front for a long time with nothing recognised in it.
+    private void Watch(string app, bool seen, nint hwnd, Surface s, long now)
+    {
+        if (!sight.TryGetValue(app, out var watch)) sight[app] = watch = new Sight();
+        if (watch.Observe(seen, hwnd == GetForegroundWindow() && !IsIconic(hwnd), now))
+            report(new Observation(app, "blind", "uia", s.Pid, hwnd, Process: s.Process) { Controls = "—" });
     }
 
     private void Inspect(nint hwnd, Surface s)
@@ -504,34 +562,54 @@ internal sealed class AutomationWatcher(Profiles profiles, Action<Observation> r
         var app = s.Profile;
         if (app == null) { InspectAgent(hwnd, s); return; }
         SubscribeInvoke(s);
-        var sel = s.Root.FindFirst(Descendants, api.CreateAndCondition(
-            api.CreateOrCondition(Type(Tab), Type(ListItem)), api.CreatePropertyCondition(Selected, true)));
+        var sel = s.Root.FindFirst(Descendants, selectedItem);
         string scope = sel == null ? "" : string.Join(".", sel.GetRuntimeId());
-        if (app.Id == "Claude" && sel?.CurrentControlType == Tab)
-        {
-            if (Profiles.Match(["Code", "Κώδικας"], sel.CurrentName)) { Lost(s); return; }
-            if (Profiles.Match(["Cowork", "Συνεργασία"], sel.CurrentName)) app = profiles.Apps.First(a => a.Id == "Cowork");
-        }
-        if (Interlocked.Exchange(ref s.Navigation, 0) != 0 || s.Last?.Scope != scope || s.Last?.App != app.Id)
-            Lost(s);
-        var buttons = s.Root.FindAllBuildCache(Descendants, controls, cache);
-        bool desktop = app.Id == "Claude" && s.Profile != null;
+        string? mode = sel?.CurrentControlType == Tab ? sel.CurrentName : s.Root.FindFirst(Descendants, modes)?.CurrentName;
+        string id = app.Id;
+        if (Profiles.Match(profiles.Cowork, mode)) id = (app = profiles.Apps.First(a => a.Id == "Cowork")).Id;
+        // A session on this computer also reports through its hooks, and the broker
+        // prefers those. A session that runs elsewhere has no other witness than this.
+        else if (Profiles.Match(profiles.Code, mode)) id = "Claude Code";
+        if ((channels & (id == "Claude Code" ? 2 : 1)) == 0) { Lost(s, "off"); return; }
+        // Compared only. The title is never kept, logged or sent.
+        int title = (s.Root.CurrentName ?? "").GetHashCode();
+        bool moved = Interlocked.Exchange(ref s.Navigation, 0) != 0;
+        if (moved || s.Last?.Scope != scope || s.Last?.App != id)
+            Lost(s, moved ? "navigation" : s.Last?.App != id ? "app" : "scope");
+        var found = s.Root.FindAllBuildCache(Descendants, controls, cache);
+        bool desktop = app.Id == "Claude";
         bool aborted = Interlocked.Exchange(ref s.Aborted, 0) != 0;
-        var evidence = new Evidence(profiles, app, aborted, browser: s.Profile == null);
+        var evidence = new Evidence(profiles, app, aborted);
         var hint = Interlocked.Exchange(ref s.Completed, 0) != 0;
-        for (int i = 0, count = Math.Min(buttons.Length, 512); i < count; ++i)
+        var frame = new List<Control>();
+        // The message box is at the end of the tree. A long conversation holds
+        // hundreds of buttons before it, so read from the end.
+        for (int i = found.Length - 1, visible = 0; i >= 0 && visible < 4096; --i)
         {
-            var b = buttons.GetElement(i);
+            var b = found.GetElement(i);
             if (b.CachedIsOffscreen != 0) continue;
-            evidence.Include(b.CachedControlType == Button, b.CachedName,
+            ++visible;
+            int type = b.CachedControlType;
+            if (type is Button or Edit && frame.Count < 1024) frame.Add(Shape(b, type));
+            if (type != Edit) evidence.Include(type == Button, b.CachedName,
                 desktop ? b.CachedAutomationId : null, !desktop || b.CachedIsEnabled != 0);
         }
-        if (desktop && (!IsWindowVisible(hwnd) || Volatile.Read(ref s.Navigation) != 0)) { Lost(s); return; }
-        var state = desktop ? (s.Reply ??= new ClaudeReply()).Update(evidence, Environment.TickCount64, IsIconic(hwnd))
+        var signals = s.Composer.Observe(frame, s.Reply?.Active == true);
+        evidence.Behavior(signals, s.Reply?.Active == true);
+        if (desktop && (!IsWindowVisible(hwnd) || Volatile.Read(ref s.Navigation) != 0)) { Lost(s, "navigation-late"); return; }
+        // Another conversation was opened while this one was still answering.
+        // The reply did not end. It only left the screen.
+        if (desktop && s.Last != null && s.Title != title && s.Generating && !evidence.Generating) Lost(s, "conversation");
+        s.Title = title;
+        s.Generating = evidence.Generating;
+        long now = Environment.TickCount64;
+        var state = desktop ? (s.Reply ??= new ClaudeReply()).Update(evidence, now, IsIconic(hwnd))
                             : evidence.State;
-        var obs = new Observation(app.Id, state, hint ? "uia5" : "uia", s.Pid, hwnd, scope, null, s.Process)
+        Watch("Claude", state != "unknown" || signals.Composer || evidence.Controls != "—", hwnd, s, now);
+        var obs = new Observation(id, state, hint ? "uia5" : "uia", s.Pid, hwnd, scope, null, s.Process)
             { Controls = desktop ? evidence.Controls : null };
-        if (obs != s.Last || state is "ready" or "complete" or "running" or "settling") report(obs);
+        // After a failed reading the log and the diagnostics window show the state again.
+        if (obs != s.Last || s.Fault != 0 || state is "ready" or "complete" or "running" or "settling") report(obs);
         s.Last = obs;
     }
 }

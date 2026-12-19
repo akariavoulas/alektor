@@ -5,6 +5,8 @@ $Root = Join-Path $env:USERPROFILE '.alektor'
 $Off = Join-Path $Root 'off'
 $Green = 'green'
 $Grey = 'grey'
+$Amber = 'amber'
+$HealthState = @{ Text='' }
 $Tray = @{ Icon=''; Text='' }
 $ChatItem = @{ Checked=$false; Text='' }
 $CodeItem = @{ Checked=$false; Text='' }
@@ -32,6 +34,32 @@ Assert-AlektorTray ON OFF green
 & $Node $Cli off
 Switch-AlektorChannel code
 Assert-AlektorTray OFF ON green
+if ($HealthState.Text -notlike '*OK') { throw 'Health line without a problem: ' + $HealthState.Text }
+
+# A problem that the broker lists turns the icon orange and names the app. Only
+# known kinds and plain names are shown, and nothing without a running broker.
+$HealthFile = Join-Path $Root 'health.json'
+[IO.File]::WriteAllText($HealthFile, '{"updated":1,"problems":[{"kind":"hooks","app":"Claude Code"},{"kind":"blind","app":"..\\evil <b>"},{"kind":"other","app":"Codex"},{"kind":"hooks","app":"Claude Code"}]}')
+$script:HealthAt = $null
+Assert-AlektorTray OFF ON green
+$script:Broker = 1
+$script:HealthAt = $null
+Update-AlektorTray
+if ($Tray.Icon -ne 'amber' -or $Tray.Text -ne 'Alektor | Δεν βλέπει: Claude Code' -or $HealthState.Text -notlike '*— Claude Code') {
+    throw 'Health warning missing: ' + $Tray.Text + ' / ' + $HealthState.Text
+}
+[IO.File]::WriteAllText($HealthFile, 'not json')
+$script:HealthAt = $null
+Assert-AlektorTray OFF ON green
+[IO.File]::WriteAllText($HealthFile, '{"updated":2,"problems":[{"kind":"blind","app":"Claude"},{"kind":"blind","app":"ChatGPT"},{"kind":"hooks","app":"Claude Code"},{"kind":"helper","app":"Sensor"},{"kind":"blind","app":"Codex"}]}')
+$script:HealthAt = $null
+Update-AlektorTray
+if ($Tray.Icon -ne 'amber' -or $Tray.Text.Length -gt 60 -or $HealthState.Text -notlike '*Claude, ChatGPT, Claude Code, Sensor') { throw 'Long health warning: ' + $Tray.Text }
+[IO.File]::WriteAllText($HealthFile, '{"updated":3,"problems":[]}')
+$script:HealthAt = $null
+Assert-AlektorTray OFF ON green
+$script:Broker = $null
+[IO.File]::Delete($HealthFile)
 
 $Shell = New-Object PSObject
 $Link = [PSCustomObject]@{ Arguments=''; TargetPath=''; WindowStyle=0 }
