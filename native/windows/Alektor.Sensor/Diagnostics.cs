@@ -54,6 +54,7 @@ internal sealed class Diagnostics : Form
             rows[(id, source)] = apps.Items.Add(new ListViewItem([caption ?? id, source, "—"]));
         }
         foreach (string id in new[] { "Claude", "Cowork" }) Row(id, "App");
+        Row("Claude Code", "App", "Claude Code · Claude app");
         foreach (var a in catalog.Agents)
         {
             if (a.Processes.Length > 0 || a.Generic) Row(a.Id, "App", a.Id switch {
@@ -104,6 +105,7 @@ internal sealed class Diagnostics : Form
         "ready" => "Ready / Έτοιμο", "complete" => "Completed status / Ολοκλήρωση",
         "done" => "Done / Ολοκληρώθηκε", "unknown" => "No controls / Χωρίς ενδείξεις",
         "unclassified" => "Unclassified / Άγνωστο", "lost" => "Lost / Χάθηκε",
+        "blind" => "Cannot read this app / Δεν διαβάζεται η εφαρμογή",
         "idle" => "Idle / Αδράνεια", _ => "Error / Σφάλμα"
     };
 
@@ -173,8 +175,8 @@ internal sealed class Diagnostics : Form
                 // Only canonical matches from Evidence, on transitions, local to this computer.
                 try
                 {
-                    var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                        ".alektor", "alektor.log");
+                    var path = Environment.GetEnvironmentVariable("ALEKTOR_SENSOR_LOG") is { Length: > 0 } custom ? custom :
+                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".alektor", "alektor.log");
                     File.AppendAllText(path, $"{DateTime.UtcNow:O} [-] sensor {item.Source} {item.App}{(browser == null ? "" : " " + browser)} {item.State} {item.Controls}{Environment.NewLine}");
                 }
                 catch (IOException) { }

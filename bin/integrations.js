@@ -13,6 +13,7 @@ const cliAdapters = require('./cli-adapters');
 const user = os.homedir();
 const script = path.join(home, 'alektor.js');
 const assets = ['alektor.js', 'alerts.cjs', 'desktop.js', 'integrations.js', 'windows.ps1', 'tray.ps1', 'sensor.js', 'task-state.js', 'event-broker.js', 'agent-profiles.json', 'cli-adapters.js',
+  'health.js', 'labels.js',
   'AlektorShortcut.cs', 'delivery.ps1', 'settings.js', 'discovery.js', 'connections.js', 'claude.js', 'claude.ps1', 'toast.ps1', 'notification.jxa'];
 const fwd = p => p.replace(/\\/g, '/');
 const mcpEntry = () => ({ command: fwd(process.execPath), args: [fwd(script), 'mcp'] });
@@ -100,11 +101,36 @@ function projectHooks(root) {
 
 const codexLine = 'notify = [' + [fwd(process.execPath), fwd(script), 'hook', 'codex'].map(s => JSON.stringify(s)).join(', ') + '] # alektor';
 const ownNotify = /^\s*notify\s*=.*# alektor[ \t]*\r?$/m;
+const foreignNotify = ' (existing notify kept, only approvals installed)';
+const passedNotify = ' (notify is passed on to Alektor by another program)';
+const samePath = (a, b) => typeof a === 'string' &&
+  (process.platform === 'win32' ? fwd(a).toLowerCase() === fwd(b).toLowerCase() : a === b);
+
+// The Codex desktop app puts a program of its own in "notify" and hands it the
+// command that was there before, to run next. Our command inside such a line is
+// a working connection while both programs exist. Anything that cannot be read
+// with certainty stays a foreign notify, which is never touched.
+function codexNotify(raw) {
+  const top = raw.split(/^\s*\[/m, 1)[0];
+  if (ownNotify.test(top)) return 'own';
+  if (!/^\s*notify\s*=/m.test(top)) return 'none';
+  let list;
+  try { list = JSON.parse(/^[ \t]*notify[ \t]*=[ \t]*(\[.*\])[ \t]*\r?$/m.exec(top)[1]); } catch { return 'foreign'; }
+  if (!Array.isArray(list) || !list.length || !list.every(item => typeof item === 'string')) return 'foreign';
+  if (path.isAbsolute(list[0]) && !fs.existsSync(list[0])) return 'foreign';
+  return list.slice(1).some(item => {
+    let next;
+    try { next = JSON.parse(item); } catch { return false; }
+    return Array.isArray(next) && next.length === 4 && typeof next[0] === 'string' && fs.existsSync(next[0])
+      && samePath(next[1], script) && next[2] === 'hook' && next[3] === 'codex';
+  }) ? 'passed' : 'foreign';
+}
 function setupCodex(codexConfig) {
   const raw = read(codexConfig);
-  const top = raw.split(/^\s*\[/m, 1)[0];
-  if (/^\s*notify\s*=/m.test(top) && !ownNotify.test(top)) return ' (existing notify kept, only approvals installed)';
-  save(codexConfig, ownNotify.test(top) ? raw.replace(ownNotify, () => codexLine) : codexLine + '\n' + raw, fs.existsSync(codexConfig) ? raw : null);
+  const kind = codexNotify(raw);
+  if (kind === 'foreign') return foreignNotify;
+  if (kind === 'passed') return passedNotify;
+  save(codexConfig, kind === 'own' ? raw.replace(ownNotify, () => codexLine) : codexLine + '\n' + raw, fs.existsSync(codexConfig) ? raw : null);
   return '';
 }
 
@@ -263,13 +289,13 @@ function setup(target, platform = process.platform, options = {}) {
         const codexConfig = codexSettings(file);
         for (let attempt = 0; attempt < 2; attempt++) {
           const kept = setupCodex(codexConfig);
-          if (kept) {
+          if (kept === foreignNotify) {
             rows.push({ name, file: codexConfig, state: 'failed' });
             return kept;
           }
-          if (read(codexConfig).includes(codexLine)) {
+          if (kept || read(codexConfig).includes(codexLine)) {
             rows.push({ name, file: codexConfig, id: 'codex', state: row.state });
-            return;
+            return kept;
           }
         }
         throw new Error('Codex notify did not persist');
@@ -346,7 +372,7 @@ function detectAgents(platform = process.platform) {
     inspect(name, file, 'hooks', () => hooksOk(hook), kind);
     if (name === codex) {
       const settings = codexSettings(file);
-      inspect(name, settings, 'notify', () => read(settings).includes(codexLine), 'codex');
+      inspect(name, settings, 'notify', () => read(settings).includes(codexLine) || codexNotify(read(settings)) === 'passed', 'codex');
     }
   }
   for (const a of adapters.filter(a => a.found))
@@ -417,9 +443,10 @@ function removeInstalledFiles() {
   const mac = path.join(user, 'Desktop', 'Alektor Uninstall.command');
   const uninstaller = path.join(home, 'uninstall.command');
   if (fs.existsSync(uninstaller) && read(mac) === read(uninstaller)) fs.unlinkSync(mac);
-  for (const file of [...assets, 'sensor-installed', 'sensor-pipe', 'uninstall.command', 'agents.json', 'installer-report.json']) fs.rmSync(path.join(home, file), { force: true });
+  for (const file of [...assets, 'sensor-installed', 'sensor-pipe', 'uninstall.command', 'agents.json', 'installer-report.json',
+    'health.json', 'labels.json', 'labels.json.previous', 'labels-state.json']) fs.rmSync(path.join(home, file), { force: true });
   if (process.execPath === path.join(home, 'node')) fs.unlinkSync(process.execPath);
 }
 
 module.exports = { removeInstalledFiles, installSelf, setup, mcpEntry, detectAgents, projectHooks, uninstall, assets,
-  switchChannel, claudeDiagnostics, claudeDesktopFiles, updateDesktop };
+  switchChannel, claudeDiagnostics, claudeDesktopFiles, updateDesktop, codexNotify };

@@ -69,11 +69,14 @@ internal static class Program
         if (args is not ["--watch"]) return;
         Console.SetOut(TextWriter.Synchronized(new StreamWriter(Console.OpenStandardOutput(),
             new UTF8Encoding(false)) { AutoFlush = true }));
-        var profiles = LoadProfiles();
+        var profiles = Labels.Apply(LoadProfiles());
         using var view = new Diagnostics(profiles);
         var context = new ApplicationContext();
         _ = view.Handle;
         void Output(object data) => Console.WriteLine(JsonSerializer.Serialize(data));
+        // "builtin", "file" or "rejected": which button names this run works with.
+        _ = AgentCatalog.Current;
+        Output(new { Status = "labels", Code = Labels.Source });
         void Report(Observation item) => view.BeginInvoke(() => {
             if (!view.EnabledFor(item.App)) return;
             view.Observe(item);

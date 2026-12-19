@@ -14,5 +14,14 @@
   "Failed": ["Task failed", "Something went wrong", "Response failed", "Error generating response", "Αποτυχία εργασίας", "Αποτυχία απάντησης", "Κάτι πήγε στραβά"],
   "Cancelled": ["Cancelled", "Canceled", "Stopped", "Task cancelled", "Ακυρώθηκε", "Διακόπηκε"],
   "Waiting": ["Waiting for approval", "Approval required", "Permission required", "Waiting for input", "Input required", "Claude needs your input", "Αναμονή για έγκριση", "Απαιτείται έγκριση", "Αναμονή για εισαγωγή"],
-  "Complete": ["Task completed", "Task complete", "Task finished", "Response ready", "Response complete", "Claude has finished", "Η εργασία ολοκληρώθηκε", "Η απάντηση είναι έτοιμη"]
+  "Complete": ["Task completed", "Task complete", "Task finished", "Response ready", "Response complete", "Claude has finished", "Η εργασία ολοκληρώθηκε", "Η απάντηση είναι έτοιμη"],
+  "Code": ["Code", "Κώδικας"],
+  "Cowork": ["Cowork", "Συνεργασία"],
+  "Families": {
+    "Stop": ["stop", "cancel", "interrupt", "abort", "halt", "διακοπή", "διακοπ*", "ακύρωση", "ακύρωσ*", "σταμάτ*", "σταματ*", "τερματ*"],
+    "Send": ["send", "submit", "αποστολή", "αποστολ*", "υποβολή", "υποβολ*", "στείλε", "στείλτε"],
+    "Voice": ["voice", "dictate", "dictation", "talk", "speak", "microphone", "φωνή", "φωνητ*", "υπαγόρευ*", "μικρόφων*", "ομιλ*"],
+    "Allow": ["allow", "allowed", "approve", "yes", "confirm", "continue", "proceed", "always allow", "να επιτρ*", "επιτρέπ*", "έγκριση", "εγκρίν*", "ναι", "επιβεβαίωσ*", "συνέχεια", "συνέχισ*"],
+    "Deny": ["deny", "reject", "decline", "refuse", "no", "skip", "dismiss", "don't", "dont", "do not", "not now", "never", "cancel", "άρνηση", "απόρριψ*", "όχι", "να μην", "μην", "παράλειψ*", "ακύρωση", "ακύρωσ*"]
+  }
 }

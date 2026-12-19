@@ -9,7 +9,7 @@
     <Compile Include="../Alektor.Sensor/BrowserBridge.cs" />
     <Compile Include="../Alektor.Sensor/AgentCatalog.cs" />
     <EmbeddedResource Include="../../../bin/agent-profiles.json" LogicalName="Alektor.Sensor.agents.json" />
-    <Compile Include="../Alektor.Sensor/Profiles.cs;../Alektor.Sensor/Evidence.cs;../Alektor.Sensor/ListenerPolicy.cs" />
+    <Compile Include="../Alektor.Sensor/Profiles.cs;../Alektor.Sensor/Evidence.cs;../Alektor.Sensor/ListenerPolicy.cs;../Alektor.Sensor/Behavior.cs" />
     <EmbeddedResource Include="../Alektor.Sensor/profiles.json" LogicalName="Alektor.Sensor.profiles.json" />
   </ItemGroup>
 </Project>
