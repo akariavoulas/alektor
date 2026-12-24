@@ -26,9 +26,41 @@ async function until(check) {
   }
 }
 
+// The detached sender outlives the CLI by up to a second, with the profile as
+// its working directory. Windows refuses to delete a folder that a live process
+// still uses, and the retries of fs.rmSync don't wait on every Node version.
+async function remove(dir) {
+  const end = Date.now() + 10000;
+  for (;;) {
+    try { return fs.rmSync(dir, { recursive: true, force: true }); } catch (error) {
+      if (Date.now() > end) throw error;
+    }
+    await delay(50);
+  }
+}
+
+// One hook runs every cleanup step of a test, newest first, even after one
+// fails. Separate t.after() hooks stop at the first that throws, and a
+// collector left listening would keep this file from ever exiting.
+const cleanups = new WeakMap();
+function defer(t, step) {
+  if (!cleanups.has(t)) {
+    const steps = [];
+    cleanups.set(t, steps);
+    t.after(async () => {
+      let failure;
+      while (steps.length) {
+        try { await steps.pop()(); } catch (error) { failure ??= error; }
+      }
+      if (failure) throw failure;
+    });
+  }
+  cleanups.get(t).push(step);
+}
+
 function profile(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'PlantedUser-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 4 }));
+  defer(t, () => remove(home));
   const root = path.join(home, '.alektor');
   fs.mkdirSync(root);
   const file = path.join(root, 'config.json');
@@ -37,9 +69,9 @@ function profile(t) {
   const env = { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
     SystemRoot: process.env.SystemRoot, PATH: process.env.PATH,
     PROBE_LOG: log, GUARD_LOG: log, ALEKTOR_SERVER: 'invalid' };
-  const run = (args, { node = [], extra = {}, script = cli, input = '' } = {}) => new Promise((resolve, reject) => {
+  const run = (args, { node = [], extra = {}, script = cli, input = '', cwd = home } = {}) => new Promise((resolve, reject) => {
     const start = performance.now();
-    const child = spawn(process.execPath, [...node, script, ...args], { cwd: home,
+    const child = spawn(process.execPath, [...node, script, ...args], { cwd,
       env: { ...env, ...extra }, timeout: 10000, windowsHide: true });
     let stdout = '', stderr = '';
     child.stdout.on('data', chunk => stdout += chunk);
@@ -77,7 +109,7 @@ async function collector(t, mode) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const endpoint = 'http://127.0.0.1:' + server.address().port;
   if (mode === 'down') await closeServer(server);
-  else t.after(() => closeServer(server));
+  else defer(t, () => closeServer(server));
   return { requests, endpoint };
 }
 
@@ -244,7 +276,7 @@ test('a running MCP server respects revocation without a restart', async t => {
   const child = spawn(process.execPath, ['-r', probe, cli, 'mcp'], {
     env: { ...p.env, ALEKTOR_MODE: 'push', ALEKTOR_TOPIC: token() }, timeout: 15000,
   });
-  t.after(() => child.kill());
+  defer(t, () => child.kill());
   let replies = '';
   child.stdout.on('data', data => replies += data);
   const closed = new Promise(resolve => child.once('close', resolve));
@@ -306,4 +338,19 @@ test('failed reporter launch and broken recorder import stay silent', async t =>
   await until(() => p.trace().includes('exit '));
   assert.equal(p.trace(), 'spawn AlertDeliveryError\nspawn AlertDeliveryError\nexit 0\n');
   assert.deepEqual(c.requests, []);
+});
+
+test('the detached sender starts in the user\'s folder, never in the caller\'s', async t => {
+  const p = profile(t);
+  const { endpoint } = await collector(t);
+  await p.enable(endpoint);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'CallerFolder-'));
+  defer(t, () => remove(work));
+  const seen = path.join(p.home, 'sender-cwd');
+  const { output } = await p.run(failed, { node: ['--require', probe], cwd: work, extra: { PROBE_CWD: seen } });
+  assert.equal(output.code, 1);
+  await until(() => p.trace().includes('exit '));
+  // Compare resolved paths: the temporary folder can have a short Windows name.
+  const real = fs.realpathSync.native;
+  assert.equal(real(read(seen)), real(p.home));
 });

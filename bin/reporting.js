@@ -59,9 +59,11 @@ function report(name) {
     counts.set(name, count + 1);
     // No application environment, preloads, error object or user input. DNS
     // resolution in Node can keep a process alive even with unref'd sockets.
+    // Start in the user's own folder, never in the caller's: Windows can't
+    // remove or rename a folder while a live process has it as its directory.
     const home = os.homedir();
     const child = spawn(process.execPath, [__filename, name], {
-      stdio: 'ignore', detached: true, windowsHide: true,
+      cwd: home, stdio: 'ignore', detached: true, windowsHide: true,
       env: { HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot },
     });
     child.on('error', () => {});

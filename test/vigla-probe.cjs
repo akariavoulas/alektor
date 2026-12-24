@@ -7,6 +7,7 @@ const log = line => fs.appendFileSync(process.env.PROBE_LOG, line + '\n');
 process.on('uncaughtExceptionMonitor', (_, origin) => log('unexpected ' + origin));
 if (process.argv[1]?.endsWith('reporting.js')) {
   process.on('exit', code => log('exit ' + code));
+  if (process.env.PROBE_CWD) fs.writeFileSync(process.env.PROBE_CWD, process.cwd());
   const dns = require('node:dns');
   dns.lookup = (host, opts, cb) => {
     log('lookup ' + host);
@@ -29,6 +30,6 @@ if (process.argv[1]?.endsWith('reporting.js')) {
     log('spawn ' + args[1]);
     if (process.env.BLOCK_SPAWN) throw new Error('reporter unavailable');
     return spawn(cmd, ['--unhandled-rejections=strict', '--require', __filename, ...args],
-      { ...opts, env: { ...opts.env, PROBE_LOG: process.env.PROBE_LOG } });
+      { ...opts, env: { ...opts.env, PROBE_LOG: process.env.PROBE_LOG, PROBE_CWD: process.env.PROBE_CWD } });
   };
 }
