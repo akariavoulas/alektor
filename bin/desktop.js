@@ -1,5 +1,7 @@
 'use strict';
 
+const reporting = require('./reporting');
+if (require.main === module) reporting.watch();
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -100,13 +102,19 @@ function desktopPopup(title, message, target, channel, deliveryId) {
   if (process.platform === 'win32') {
     // Don't depend on a second detached Node process, or its stdin pipe,
     // surviving inside the MCP host. The request never waits for the UI.
-    showPopup(data).catch(e => logStep('desktop error ' + (e.code || e.name), deliveryId));
+    showPopup(data).catch(e => {
+      reporting.report('AlertDeliveryError');
+      logStep('desktop error ' + (e.code || e.name), deliveryId);
+    });
     return;
   }
   const child = spawn(process.execPath, [path.join(__dirname, 'desktop.js')], {
     stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true,
   });
-  child.on('error', e => logStep('desktop worker error ' + e.code, deliveryId));
+  child.on('error', e => {
+    reporting.report('AlertDeliveryError');
+    logStep('desktop worker error ' + e.code, deliveryId);
+  });
   child.stdin.on('error', e => logStep('desktop pipe error ' + e.code, deliveryId));
   child.stdin.end(JSON.stringify(data));
   child.unref();
@@ -367,7 +375,10 @@ async function showPopup({ title, message, target, channel, deliveryId }) {
   } else {
     const args = ['--app-name=Alektor', '--', title, message];
     const action = await run('notify-send', ['--wait', '--action=default=Open', '--action=open=Open', ...args], { timeout: 0 });
-    if (action === null && await run('notify-send', args) === null) reportFailure('Linux notification service unavailable.');
+    if (action === null && await run('notify-send', args) === null) {
+      reporting.report('AlertDeliveryError');
+      reportFailure('Linux notification service unavailable.');
+    }
     if (action === 'open' || action === 'default') await focus(target);
   }
 }
@@ -410,7 +421,10 @@ if (require.main === module) {
   let data = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', chunk => data += chunk);
-  process.stdin.on('end', () => showPopup(JSON.parse(data)).catch(() => reportFailure('Desktop notification failed.')));
+  process.stdin.on('end', () => showPopup(JSON.parse(data)).catch(() => {
+    reporting.report('AlertDeliveryError');
+    reportFailure('Desktop notification failed.');
+  }));
 }
 
 module.exports = { desktopRoute, windowsPopup, cardCommand, launchCard, playSound, buildBeepWav, desktopPopup, desktopInstall, activate, focus, saveActivation, showPopup, shortcut };

@@ -1,4 +1,6 @@
 'use strict';
+const reporting = require('./reporting');
+if (require.main === module) reporting.watch();
 const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
@@ -32,6 +34,7 @@ function supervise({ launch, status, observe, reset, switches = mask, now = Date
     worker = undefined;
     reset(0);
     if (closed) return;
+    if (reason.startsWith('helper-start ')) reporting.report('SensorStartError');
     status('offline', reason);
     retry = now() + Math.min(30000, 1000 * 2 ** Math.min(failures++, 5));
   }

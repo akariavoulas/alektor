@@ -195,6 +195,20 @@ macOS uses [terminal-notifier](https://github.com/julienXX/terminal-notifier#-ex
 
 **Privacy** · The automatic sensor path in Windows 2.6 uses the privacy limits above. With manual notifications, cloud hooks or installations without the sensor, the server sees the topic, alert text and task link, which can include a command or Codex's last message. Anyone who knows a public ntfy topic may read or send alerts. Use a private server for sensitive work. QR codes are generated locally.
 
+## Optional: report Alektor's own crashes to your Vigla
+
+Crash reporting is **off by default**. Alektor has no built-in collector or ingest key. To opt in on this machine, use your own [Vigla](https://github.com/akariavoulas/vigla) collector's HTTPS origin and public ingest key.
+
+```sh
+alektor vigla on --endpoint <https-origin> --key <public-ingest-key>
+alektor vigla status
+alektor vigla off
+```
+
+`on` saves the setting in your private `~/.alektor/config.json`. `off` removes it. `alektor status` also shows the state. Only loopback tests on `127.0.0.1` or `localhost` may use HTTP.
+
+On failure, Alektor sends the public key and one fixed category (uncaught exception, unhandled rejection, alert delivery failure or sensor startup failure). Vigla adds the timestamp, random event and session IDs, session age, Alektor version, `production`, Node platform and SDK version, OS, server and online flags, and event type and format version. The collector can see the connection IP. No error text, stack traces, paths, agents, chats, window titles, ntfy topics, Bark keys or tokens are included. Delivery is best effort, with no heartbeat or disk queue.
+
 ## Settings and removal
 
 ```sh
