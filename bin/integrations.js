@@ -13,7 +13,7 @@ const cliAdapters = require('./cli-adapters');
 const user = os.homedir();
 const script = path.join(home, 'alektor.js');
 const assets = ['alektor.js', 'alerts.cjs', 'desktop.js', 'integrations.js', 'windows.ps1', 'tray.ps1', 'sensor.js', 'task-state.js', 'event-broker.js', 'agent-profiles.json', 'cli-adapters.js',
-  'health.js', 'labels.js',
+  'health.js', 'labels.js', 'reporting.js', 'vigla-node.mjs',
   'AlektorShortcut.cs', 'delivery.ps1', 'settings.js', 'discovery.js', 'connections.js', 'claude.js', 'claude.ps1', 'toast.ps1', 'notification.jxa'];
 const fwd = p => p.replace(/\\/g, '/');
 const mcpEntry = () => ({ command: fwd(process.execPath), args: [fwd(script), 'mcp'] });

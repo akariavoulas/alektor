@@ -14,7 +14,7 @@ trap {
     Write-AlektorLog "Windows $Action failed" $_
     exit 1
 }
-if ($Action -eq 'Tray') { Write-AlektorLog 'tray start 2.6.1' }
+if ($Action -eq 'Tray') { Write-AlektorLog 'tray start 2.6.2' }
 $Off = Join-Path $Root 'off'
 $Protocol = 'HKCU:\Software\Classes\alektor-open'
 $App = 'HKCU:\Software\Classes\AppUserModelId\Alektor.Notify'

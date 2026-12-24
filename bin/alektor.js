@@ -12,6 +12,8 @@
  */
 'use strict';
 
+const reporting = require('./reporting');
+if (require.main === module) reporting.watch();
 const fs = require('fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -24,7 +26,7 @@ const crypto = require('node:crypto');
 const broker = require('./event-broker');
 const { Hooks } = require('./agent-profiles.json');
 const { apps, identity, conversation } = require('./task-state');
-const VERSION = '2.6.1';
+const VERSION = '2.6.2';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 
 // ---------------------------------------------------------------- config
@@ -63,6 +65,9 @@ function loadConfig() {
     /* no config yet */
   }
   cfg = Object.assign({}, DEFAULTS, cfg);
+  // Keep the collector settings out of delivery, environment overrides and
+  // the output of "config". Only "vigla on/off" may change them.
+  delete cfg.vigla;
   // environment overrides
   const env = process.env;
   if (env.ALEKTOR_MODE) cfg.mode = env.ALEKTOR_MODE;
@@ -82,7 +87,18 @@ function saveConfig(cfg) {
   ensureDir(HOME_DIR);
   const out = {};
   for (const k of Object.keys(DEFAULTS)) out[k] = cfg[k];
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(out, null, 2) + '\n', { mode: 0o600 });
+  // Keep the Windows ACL. Open before reading consent so a concurrent
+  // "vigla off" (atomic replacement) can't be undone by this writer.
+  const fd = fs.openSync(CONFIG_FILE, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o600);
+  try {
+    const before = fs.readFileSync(CONFIG_FILE, 'utf8');
+    try { out.vigla = JSON.parse(before)?.vigla; } catch { /* same defaults as loadConfig */ }
+    const text = JSON.stringify(out, null, 2) + '\n';
+    if (text !== before) {
+      fs.ftruncateSync(fd);
+      fs.writeFileSync(fd, text);
+    }
+  } finally { fs.closeSync(fd); }
 }
 
 function ensureConfig() {
@@ -106,6 +122,7 @@ function background(command, payload) {
   });
   child.on('error', e => {
     logStep('worker launch error ' + e.code, payload.deliveryId);
+    if (command !== '_mark') reporting.report('AlertDeliveryError');
     reportFailure('Could not launch notification worker');
   });
   child.stdin.on('error', e => logStep('worker pipe error ' + e.code, payload.deliveryId));
@@ -163,12 +180,17 @@ async function notify(p = {}, worker = false) {
   const sound = local ? playSound(cfg, step => trace('sound ' + step)).then(played => {
     trace('sound ' + (played ? 'played' : 'fallback bell'));
     return played;
-  }).catch(e => { trace('sound error ' + (e.code || e.name)); return false; }) : null;
+  }).catch(e => {
+    reporting.report('AlertDeliveryError');
+    trace('sound error ' + (e.code || e.name));
+    return false;
+  }) : null;
   if (local && cfg.desktopPopup) {
     desktopPopup(body.title, body.message, p.target, p.channel, p.deliveryId);
     result.popup = true;
   } else trace('desktop disabled');
   [result.push, result.sound] = await Promise.all([sent, sound]);
+  if (result.push && !result.push.ok) reporting.report('AlertDeliveryError');
   if (worker && !p.sensor && result.push && !result.push.ok) reportFailure(result.push.error);
   return result;
 }
@@ -247,10 +269,15 @@ function showResult(r) {
   if (r.push && !r.push.ok) process.exitCode = 1;
 }
 
+const enabled = channel => !disabled(channel) && loadConfig().mode !== 'off';
+function status() {
+  console.log('Alektor · Chat ' + (enabled('chat') ? 'ON' : 'OFF') + ' · Code ' + (enabled('code') ? 'ON' : 'OFF'));
+  console.log(reporting.status());
+}
+
 async function doctor(noTest) {
   const agents = detectAgents();
-  const enabled = channel => !disabled(channel) && loadConfig().mode !== 'off';
-  console.log('Alektor · Chat ' + (enabled('chat') ? 'ON' : 'OFF') + ' · Code ' + (enabled('code') ? 'ON' : 'OFF'));
+  status();
   for (const line of claudeDiagnostics()) console.log(line);
   const log = path.join(HOME_DIR, 'last-error.txt');
   if (fs.existsSync(log)) console.log('Last background error: ' + fs.readFileSync(log, 'utf8').trim());
@@ -378,7 +405,8 @@ function parseFlags(args) {
     if (a.startsWith('--')) {
       const [k, v] = a.slice(2).split(/=(.*)/s);
       if (v !== undefined) flags[k] = v;
-      else if (args[i + 1] !== undefined && !args[i + 1].startsWith('--')) flags[k] = args[++i];
+      // A base64url ingest key can itself start with two hyphens.
+      else if (args[i + 1] !== undefined && (k === 'key' || !args[i + 1].startsWith('--'))) flags[k] = args[++i];
       else flags[k] = true;
     } else rest.push(a);
   }
@@ -392,6 +420,9 @@ Usage:
   alektor uninstall                  Remove Alektor hooks, MCP entries and shortcuts
   alektor project-hooks [--test]     Write cloud Claude hooks here or test HTTPS delivery
   alektor doctor [--no-test]         Inspect integrations, optionally skip delivery tests
+  alektor status                     Show alert switches and crash reporting state
+  alektor vigla on --endpoint <https-origin> --key <public-ingest-key>
+  alektor vigla off|status            Remove or check optional crash reporting
   alektor on|off [chat|code]         Switch MCP, hooks or both (no argument)
   alektor desktop-install            Install tray / desktop shortcuts
   alektor test                       Send a test alert (beeps + phone)
@@ -499,7 +530,11 @@ async function main() {
       console.log('Alektor ' + (rest[0] ? rest[0] + ' ' : '') + cmd.toUpperCase());
       return;
     case 'project-hooks':
-      if (flags.test) return cloudHook(true);
+      if (flags.test) {
+        await cloudHook(true);
+        if (process.exitCode) reporting.report('AlertDeliveryError');
+        return;
+      }
       projectHooks(process.cwd());
       console.log('Review and commit .claude/settings.json and .claude/alektor.cjs. Single-repo cloud sessions only.');
       console.log('Set ALEKTOR_TOPIC privately in the cloud environment and allow HTTPS to ntfy.sh or set ALEKTOR_SERVER.');
@@ -507,6 +542,17 @@ async function main() {
       return;
     case 'doctor':
       return doctor(flags['no-test']);
+    case 'status':
+      status();
+      return;
+    case 'vigla': {
+      const action = rest[0];
+      if (action !== argv[1] || rest.length !== 1 || Object.keys(flags).some(k => action !== 'on' || !['endpoint', 'key'].includes(k)))
+        throw new Error('Usage: alektor vigla on --endpoint <https-origin> --key <public-ingest-key> | off | status');
+      if (action !== 'status') reporting.configure(action, flags);
+      console.log(reporting.status());
+      return;
+    }
     case 'desktop-install':
       ensureConfig();
       installSelf();
@@ -578,7 +624,10 @@ async function main() {
       const p = JSON.parse(await readStdin());
       const cfg = loadConfig();
       const r = await pushPhones(cfg, p, (phone, alert) => pushSeries(phone, p, alert, 1));
-      if (r && !r.ok) reportFailure(r.error);
+      if (r && !r.ok) {
+        reporting.report('AlertDeliveryError');
+        reportFailure(r.error);
+      }
       return;
     }
     case 'mcp':

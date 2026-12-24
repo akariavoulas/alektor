@@ -97,11 +97,24 @@ function patch(text, file, keys, value, jsonc = false) {
   }
 }
 
-function atomic(file, text, before) {
+// Node's mode bits don't restrict the ACL on Windows. Set it on the empty
+// temporary file, before writing any private settings or replacing the old file.
+function ownerOnlyWindows(file) {
+  const { execFileSync } = require('node:child_process');
+  const system = path.join(process.env.SystemRoot, 'System32');
+  const run = (exe, args) => execFileSync(path.join(system, exe), args,
+    { windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const sid = run('whoami.exe', ['/user', '/fo', 'csv', '/nh']).match(/"(S-1-[\d-]+)"\s*$/i)?.[1];
+  if (!sid) throw new Error('Cannot identify the settings owner.');
+  run('icacls.exe', [file, '/inheritance:r', '/grant:r', '*' + sid + ':F']);
+}
+
+function atomic(file, text, before, ownerOnly = false) {
   const tmp = file + '.' + crypto.randomBytes(8).toString('hex') + '.tmp';
   const fd = fs.openSync(tmp, 'wx', 0o600);
   try {
     try {
+      if (ownerOnly && process.platform === 'win32') ownerOnlyWindows(tmp);
       fs.writeFileSync(fd, text);
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }

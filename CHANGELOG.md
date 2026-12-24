@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.6.2 — 2026-12-24
+
+- Add optional reports of Alektor's own Node crashes, alert delivery failures and sensor startup failures to a user-configured Vigla collector. Reporting is off by default. Use `alektor vigla status` to check it and `alektor vigla off` to remove the setting.
+
 ## 2.6.1 — 2026-12-19
 
 - Keep a Claude Desktop turn when UI Automation briefly loses an element at the end of a reply (0x80040201). The helper retries for up to eight seconds and reports why a turn was dropped. Before, that moment discarded the turn and no alert came.

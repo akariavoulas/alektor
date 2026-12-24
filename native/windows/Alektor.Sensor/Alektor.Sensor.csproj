@@ -11,7 +11,7 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>2.6.1</Version>
+    <Version>2.6.2</Version>
     <ApplicationManifest Condition="'$(SensorManifest)' != ''">$(SensorManifest)</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
