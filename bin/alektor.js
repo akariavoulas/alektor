@@ -26,7 +26,7 @@ const crypto = require('node:crypto');
 const broker = require('./event-broker');
 const { Hooks } = require('./agent-profiles.json');
 const { apps, identity, conversation } = require('./task-state');
-const VERSION = '2.6.1';
+const VERSION = '2.6.2';
 const CONFIG_FILE = path.join(HOME_DIR, 'config.json');
 
 // ---------------------------------------------------------------- config

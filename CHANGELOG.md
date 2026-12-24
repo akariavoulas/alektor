@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.6.2 — 2026-12-24
 
 - Add optional reports of Alektor's own Node crashes, alert delivery failures and sensor startup failures to a user-configured Vigla collector. Reporting is off by default. Use `alektor vigla status` to check it and `alektor vigla off` to remove the setting.
 

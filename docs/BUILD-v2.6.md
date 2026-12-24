@@ -79,6 +79,10 @@ Version 2.6.1 changes the helper, so all three files are built and signed again 
 
 The control names that the installed program may fetch are in `labels/v1.json`. Generate the file with `npm.cmd run labels` after any change to the names in `bin/agent-profiles.json` or `native/windows/Alektor.Sensor/profiles.json`, and raise `BUILTIN` in `bin/labels.js` in the same change. The revision in the file is a date and a counter (`2026121901`). Installed copies take the file only from `main`, only when its revision is higher than the one they were built with. To change names between releases, make the same change (names, a higher `BUILTIN`, `npm.cmd run labels`), run `npm.cmd test`, which compares the file with its sources, and put only `labels/v1.json` on `main`. No signing is needed for it. The file cannot add apps, processes or code.
 
+## 2.6.2
+
+Version 2.6.2 changes only JavaScript. The identity package follows the version in `package.json`, so it becomes `2.6.2.<revision>`, and the helper is published and signed again with it: all three files, in the order above. The helper source is the same as in 2.6.1.
+
 ## Optional background tabs since revision 5
 
 `sensor:pack` generates the unpacked Manifest V3 folder from `browser/`, the signed helper's built-in catalog and `installer/browser-build.js`. The installed copy is in `%LOCALAPPDATA%\Programs\Alektor\Browser`. The source template alone is incomplete. No separate extension signing or publishing is part of this test build. The public manifest key keeps the unpacked ID stable. The installed files are writable by the current user, so load only the copy from an installer you trust.
